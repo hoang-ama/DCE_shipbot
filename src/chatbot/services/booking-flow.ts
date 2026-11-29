@@ -518,7 +518,7 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
             const askableFields = setup.flexible ? setup.fields : required.filter((field) => !fields[field.key]).slice(0, 2);
             const fallback = await qwenTourExtract(setup, message, history, fields, askableFields, qwenTimeoutMs);
             patch = { ...patch, ...fallback.fields };
-            clearFields = fallback.clearFields.filter((key) => {
+            clearFields = fallback.clearFields.filter((key: string) => {
               const field = setup.fields.find((item) => item.key === key);
               return Boolean(field && isExplicitClear(message, field));
             });
@@ -538,7 +538,7 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
             const newFields = Object.entries(fallback.fields).filter(([key, value]) => value && value !== fields[key]);
             if (newFields.length) {
               patch = { ...patch, ...fallback.fields };
-              clearFields = fallback.clearFields.filter((key) => isExplicitClear(message, setup.fields.find((field) => field.key === key)!));
+              clearFields = fallback.clearFields.filter((key: string) => isExplicitClear(message, setup.fields.find((field) => field.key === key)!));
               reply = fallback.reply;
               qwenContextGrounding = fallback.customerEvidence;
               source = 'qwen';
