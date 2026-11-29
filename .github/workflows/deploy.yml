@@ -85,7 +85,9 @@ jobs:
             fi
             # Qwen is built on the VPS from the checked-out source; its model cache
             # stays in the qwen_cache volume and is not part of the image build.
-            $COMPOSE build qwen
+            # Use the VPS host network for build-time apt/pip downloads; Docker
+            # bridge egress DNS/NAT is not reliable on this server.
+            $COMPOSE build --network host qwen
             $COMPOSE up -d qwen
             QWEN_STATUS=""
             for attempt in $(seq 1 300); do
