@@ -252,8 +252,9 @@ export async function resolvePartnerOrderForReply(opts: {
   const pendingOrders = inMemoryOrders.filter((o) => {
     const st = o.workflowState as OrderWorkflowState | undefined;
     if (st && activeStatesForRole.includes(st)) return true;
-    // Also allow follow-up replies on QUOTED_WAITING_CUSTOMER if this partner quoted it
-    if (st === 'QUOTED_WAITING_CUSTOMER' && o.assignedPartner === opts.partnerRole) return true;
+    // QUOTED_WAITING_CUSTOMER means the customer is deciding on the quote, so it
+    // must not inflate the partner's pending-work count. Replies for that order
+    // are still resolved above by Quote message ID or an explicit tracking code.
     // Legacy orders without workflowState yet in 'quoting' for DCE
     if (!st && o.status === 'quoting' && opts.partnerRole === 'DCE') return true;
     return false;
