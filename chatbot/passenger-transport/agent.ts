@@ -73,8 +73,8 @@ function cleanField(key: string, value: unknown): unknown {
 function missingFields(flow: Flow, fields: Record<string, unknown>): string[] {
   if (!flow) return [];
   const required = flow === 'ride'
-    ? [['customerName','Tên khách'],['customerPhone','Số điện thoại'],['pickupAddress','Điểm đón'],['destinationAddress','Điểm đến'],['pickupAt','Ngày giờ đón'],['passengerCount','Số hành khách']]
-    : [['customerName','Tên khách'],['customerPhone','Số điện thoại'],['pickupAddress','Điểm đón'],['destinationAddress','Điểm đến chính'],['startsAt','Thời gian bắt đầu'],['endsAt','Thời gian kết thúc'],['driverOption','Tùy chọn tài xế'],['passengerCount','Số hành khách']];
+    ? [['pickupAddress','Điểm đón'],['destinationAddress','Điểm đến'],['pickupAt','Ngày giờ đón'],['passengerCount','Số hành khách']]
+    : [['pickupAddress','Điểm đón'],['destinationAddress','Điểm đến chính'],['startsAt','Thời gian bắt đầu'],['endsAt','Thời gian kết thúc'],['driverOption','Tùy chọn tài xế'],['passengerCount','Số hành khách']];
   return required.filter(([key]) => fields[key] === undefined || fields[key] === null || fields[key] === '').map(([, label]) => label);
 }
 const QUESTION_VARIANTS: Record<string, string[]> = {
@@ -100,8 +100,8 @@ const QUESTION_PAIRS: Record<string, string[]> = {
 function ruleReply(flow: Flow, fields: Record<string, unknown>): string {
   if (!flow) return initialChoiceReply();
   const requiredKeys = flow === 'ride'
-    ? ['customerName', 'customerPhone', 'pickupAddress', 'destinationAddress', 'pickupAt', 'passengerCount']
-    : ['customerName', 'customerPhone', 'pickupAddress', 'destinationAddress', 'startsAt', 'endsAt', 'driverOption', 'passengerCount'];
+    ? ['pickupAddress', 'destinationAddress', 'pickupAt', 'passengerCount']
+    : ['pickupAddress', 'destinationAddress', 'startsAt', 'endsAt', 'driverOption', 'passengerCount'];
   const missing = requiredKeys.filter((key) => fields[key] === undefined || fields[key] === null || fields[key] === '');
   if (!missing.length) return 'Dạ, em đã ghi nhận đủ thông tin chuyến đi. Em đang kiểm tra hồ sơ để ghép đối tác thử nghiệm ạ.';
   const first = missing[0];

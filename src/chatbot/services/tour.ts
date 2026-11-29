@@ -1,5 +1,5 @@
 import { bookingStep,type BookingSetup } from './booking-flow';
-export const tourSetup:BookingSetup={service:'tour',flexible:true,fields:[
+export const tourSetup:BookingSetup={service:'tour',flexible:true,geminiPrimary:true,fields:[
  {key:'destination',label:'Điểm du lịch',question:'Anh/chị đang quan tâm tour hoặc khách sạn ở đâu ạ?',aliases:['điểm đến','địa điểm'],optional:true},
  {key:'travelDates',label:'Thời gian dự kiến',question:'Anh/chị muốn đi vào thời gian nào?',aliases:['thời gian','ngày đi'],optional:true},
  {key:'guests',label:'Số khách',question:'Đoàn mình có bao nhiêu người?',aliases:['số người','số khách'],kind:'count',optional:true},

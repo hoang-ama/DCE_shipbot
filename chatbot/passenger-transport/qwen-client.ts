@@ -2,7 +2,7 @@ import { getQwenEndpoint, getQwenTarget, getQwenTimeout } from '../../src/chatbo
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function callPassengerQwen(system: string, input: unknown, maxNewTokens = 700, requestedTimeoutMs = 180_000) {
+export async function callPassengerQwen(system: string, input: unknown, maxNewTokens = 700, requestedTimeoutMs = 90_000) {
   const endpoint = getQwenEndpoint();
   const timeoutMs = getQwenTimeout(requestedTimeoutMs);
   const deadline = Date.now() + timeoutMs;

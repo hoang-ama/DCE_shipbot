@@ -96,8 +96,6 @@ export const PassengerBookingPanel: React.FC<PassengerBookingPanelProps> = ({ dr
   }, [draft]);
 
   const rideMissing = useMemo(() => [
-    ['Tên khách', ride.customerName],
-    ['Số điện thoại', ride.customerPhone],
     ['Điểm đón', ride.pickupAddress],
     ['Điểm đến', ride.destinationAddress],
     ['Thời gian đón', ride.pickupAt],
@@ -105,8 +103,6 @@ export const PassengerBookingPanel: React.FC<PassengerBookingPanelProps> = ({ dr
   ].filter(([, value]) => !String(value).trim()).map(([label]) => label), [ride]);
 
   const rentalMissing = useMemo(() => [
-    ['Tên khách', rental.customerName],
-    ['Số điện thoại', rental.customerPhone],
     ['Điểm đón', rental.pickupAddress],
     ['Điểm đến', rental.destination],
     ['Thời gian bắt đầu', rental.startsAt],

@@ -71,6 +71,125 @@ router.get('/api/crm/customers/:userId/messages', async (req: Request, res: Resp
   return res.json(list);
 });
 
+router.post('/api/crm/customers/:userId/quote-complete', async (req: Request, res: Response) => {
+  const userId = req.params.userId;
+  const customer = inMemoryCustomers.get(userId);
+  const session = zaloUserSessions.get(userId)
+    || (customer?.current_session_id
+      ? Array.from(zaloUserSessions.values()).find((candidate) => candidate.sessionId === customer.current_session_id)
+      : undefined);
+  const currentInfo = session?.currentInfo || customer?.shipping_info;
+  const draft = currentInfo?.serviceDraft;
+  const service = currentInfo?.subVertical;
+  const canMarkQuote = draft?.confirmationStatus === 'quote_pending';
+  const canRetryPrompt = draft?.quoteStatus === 'quoted' && !draft?.afterQuotePromptSent;
+
+  if (!['ride', 'rent', 'truck'].includes(service)) {
+    return res.status(400).json({ success: false, error: 'Chỉ hỗ trợ xác nhận báo giá cho Ride, Rental và Truck.' });
+  }
+  if (!draft || (!canMarkQuote && !canRetryPrompt)) {
+    return res.status(409).json({ success: false, error: 'Phiên chat hiện không ở trạng thái chờ Ops báo giá.' });
+  }
+
+  const quoteAmountVnd = req.body?.quoteAmountVnd;
+  if (quoteAmountVnd !== undefined && (!Number.isSafeInteger(quoteAmountVnd) || quoteAmountVnd <= 0)) {
+    return res.status(400).json({ success: false, error: 'quoteAmountVnd phải là số nguyên dương.' });
+  }
+
+  const markedAt = draft.quoteMarkedAt || new Date().toISOString();
+  const markedBy = String(req.body?.quotedBy || 'DCE Ops').trim().slice(0, 100) || 'DCE Ops';
+  const updatedDraft = {
+    ...draft,
+    quoteStatus: 'quoted' as const,
+    quoteMarkedAt: markedAt,
+    quoteMarkedBy: draft.quoteMarkedBy || markedBy,
+    ...(quoteAmountVnd !== undefined ? { quoteAmountVnd } : {}),
+    confirmationStatus: undefined,
+    afterQuotePromptSent: Boolean(draft.afterQuotePromptSent),
+  };
+  const missingContactFields = [
+    { key: 'customerName', label: 'tên người liên hệ' },
+    { key: 'customerPhone', label: 'số điện thoại' },
+  ].filter(({ key }) => !String(draft.fields?.[key] || '').trim());
+  const contactPromptSkipped = missingContactFields.length === 0;
+  if (contactPromptSkipped) updatedDraft.afterQuotePromptSent = true;
+  const contactRequest = missingContactFields.length === 2
+    ? 'tên người liên hệ và số điện thoại'
+    : missingContactFields[0]?.label;
+  const prompt = contactPromptSkipped
+    ? ''
+    : `Dạ, em đã ghi nhận phần báo giá. Anh/chị cho em xin ${contactRequest} để hoàn tất thông tin dịch vụ ạ?`;
+  const updatedInfo = {
+    ...currentInfo,
+    serviceDraft: updatedDraft,
+    nextAction: 'ASK_AFTER_QUOTE_CONTACT',
+    nextMissingKey: missingContactFields[0]?.key,
+    nextQuestion: prompt || 'Dạ, em đã ghi nhận phần báo giá và thông tin liên hệ của anh/chị ạ.',
+  };
+
+  if (session) {
+    session.currentInfo = updatedInfo;
+    session.lastActive = Date.now();
+    // Ops has handed this conversation back to the bot for the post-quote contact step.
+    session.humanTakeover = false;
+    session.humanTakeoverBy = undefined;
+    session.humanTakeoverAt = undefined;
+  }
+  const linkedIds = getLinkedZaloIds(userId);
+  for (const linkedId of linkedIds) {
+    const linkedCustomer = inMemoryCustomers.get(linkedId);
+    if (linkedCustomer) {
+      linkedCustomer.shipping_info = updatedInfo;
+      linkedCustomer.human_takeover = false;
+      if (session?.sessionId) linkedCustomer.current_session_id = session.sessionId;
+    }
+  }
+  saveSessionsCache();
+  if (databaseState.dbPool) {
+    await databaseState.dbPool.query(
+      `UPDATE crm_customers SET shipping_info = $1, human_takeover = FALSE WHERE user_id = ANY($2::text[])`,
+      [JSON.stringify(updatedInfo), linkedIds]
+    ).catch((error: any) => console.error('[CRM Quote] Failed to persist quote status:', error?.message));
+  }
+
+  let customerPromptSent = false;
+  if (!contactPromptSkipped && !updatedDraft.afterQuotePromptSent) {
+    customerPromptSent = await sendZaloOAReply(userId, prompt);
+    updatedDraft.afterQuotePromptSent = customerPromptSent;
+    if (customerPromptSent) {
+      if (session) session.history.push({ role: 'model', content: prompt });
+      if (session) saveSessionsCache();
+      await recordCrmInteraction(userId, 'bot', prompt, updatedInfo, 'ShipBot AI · sau báo giá', session?.sessionId);
+    } else {
+      if (customer) customer.shipping_info = updatedInfo;
+      if (session) session.currentInfo = updatedInfo;
+      saveSessionsCache();
+      if (databaseState.dbPool) {
+        await databaseState.dbPool.query(
+          `UPDATE crm_customers SET shipping_info = $1 WHERE user_id = $2`,
+          [JSON.stringify(updatedInfo), userId]
+        ).catch((error: any) => console.error('[CRM Quote] Failed to persist prompt status:', error?.message));
+      }
+    }
+  }
+
+  logZaloEvent('outgoing_reply', `[CRM Quote] Ops xác nhận đã báo giá cho khách ${userId}`, {
+    service,
+    quoteAmountVnd: quoteAmountVnd || null,
+    quotedBy: updatedDraft.quoteMarkedBy,
+    customerPromptSent,
+  });
+  return res.json({
+    success: true,
+    quoteStatus: 'quoted',
+    quotedAt: markedAt,
+    customerPromptSent,
+    contactPromptSkipped,
+    canRetryPrompt: !contactPromptSkipped && !updatedDraft.afterQuotePromptSent,
+    shippingInfo: updatedInfo,
+  });
+});
+
 router.post('/api/crm/customers/:userId/send', async (req: Request, res: Response) => {
   const { userId } = req.params;
   const { text, agentName } = req.body || {};

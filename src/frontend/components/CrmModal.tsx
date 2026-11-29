@@ -71,6 +71,8 @@ export const CrmModal: React.FC<CrmModalProps> = ({
   const [replyText, setReplyText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [sendNotice, setSendNotice] = useState<string | null>(null);
+  const [quoteActionNotice, setQuoteActionNotice] = useState<string | null>(null);
+  const [isQuoteActionBusy, setIsQuoteActionBusy] = useState(false);
   const [isTraceOpen, setIsTraceOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -188,6 +190,38 @@ export const CrmModal: React.FC<CrmModalProps> = ({
       }
     } catch (e) {
       console.error('Failed to toggle AI handover:', e);
+    }
+  };
+
+  const handleQuoteComplete = async (retryPrompt = false) => {
+    if (!selectedCustomer || isQuoteActionBusy) return;
+    setIsQuoteActionBusy(true);
+    setQuoteActionNotice(null);
+    try {
+      const res = await fetch(`/api/crm/customers/${encodeURIComponent(selectedCustomer.user_id)}/quote-complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quotedBy: 'DCE Ops (CRM)', retryPrompt }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setQuoteActionNotice(data.error || 'Không thể cập nhật trạng thái báo giá.');
+        return;
+      }
+      setCustomers((prev) => prev.map((customer) => customer.user_id === selectedCustomer.user_id
+        ? { ...customer, shipping_info: data.shippingInfo }
+        : customer));
+      setQuoteActionNotice(data.customerPromptSent
+        ? 'Đã ghi nhận Ops báo giá và gửi câu hỏi tên/SĐT cho khách.'
+        : data.contactPromptSkipped
+          ? 'Đã ghi nhận Ops báo giá; tên và SĐT đã có nên bot không hỏi lại.'
+        : 'Đã ghi nhận Ops báo giá, nhưng chưa gửi được câu hỏi tên/SĐT. Có thể thử gửi lại sau.');
+      await fetchMessages(selectedCustomer.user_id, selectedSessionId);
+      await fetchCustomers(search);
+    } catch (error: any) {
+      setQuoteActionNotice(`Lỗi kết nối: ${error?.message || 'không xác định'}`);
+    } finally {
+      setIsQuoteActionBusy(false);
     }
   };
 
@@ -432,6 +466,33 @@ export const CrmModal: React.FC<CrmModalProps> = ({
                     )}
                   </div>
                 </div>
+
+                {(() => {
+                  const draft = selectedCustomer.shipping_info?.serviceDraft;
+                  const manualQuoteService = ['ride', 'rent', 'truck'].includes(selectedCustomer.shipping_info?.subVertical);
+                  const quotePending = draft?.confirmationStatus === 'quote_pending';
+                  const promptRetryNeeded = draft?.quoteStatus === 'quoted' && !draft?.afterQuotePromptSent;
+                  const quoteDone = draft?.quoteStatus === 'quoted' && draft?.afterQuotePromptSent;
+                  if (!manualQuoteService || (!quotePending && !promptRetryNeeded && !quoteDone)) return null;
+                  return (
+                    <div className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3 ${quoteDone ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
+                      <div className={`text-xs ${quoteDone ? 'text-emerald-950' : 'text-amber-950'}`}>
+                        <p className="font-bold">{quotePending ? 'Đơn đang chờ Ops báo giá' : promptRetryNeeded ? 'Đã ghi nhận báo giá, chưa gửi được câu hỏi tiếp theo' : 'Đã ghi nhận Ops báo giá'}</p>
+                        <p className={`mt-0.5 ${quoteDone ? 'text-emerald-800' : 'text-amber-800'}`}>{quoteDone ? 'Bot đã gửi câu hỏi liên hệ hoặc đã có đủ tên/SĐT; bot tiếp tục xử lý các tin nhắn sau báo giá.' : 'Sau khi đã gửi giá cho khách, xác nhận tại đây để bot hỏi tên và số điện thoại.'}</p>
+                        {quoteActionNotice && <p className="mt-1 font-semibold">{quoteActionNotice}</p>}
+                      </div>
+                      {(quotePending || promptRetryNeeded) && <button
+                          type="button"
+                          onClick={() => void handleQuoteComplete(promptRetryNeeded)}
+                          disabled={isQuoteActionBusy}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-2 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-60"
+                        >
+                          {isQuoteActionBusy ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                          {isQuoteActionBusy ? 'Đang cập nhật...' : quotePending ? 'Ops đã báo giá' : 'Gửi lại câu hỏi tên/SĐT'}
+                        </button>}
+                    </div>
+                  );
+                })()}
 
                 {/* Extracted Shipping Info Mini-Card */}
                 {selectedCustomer.shipping_info?.cargo?.name && (

@@ -15,7 +15,7 @@ const fold=(s:string)=>s.toLocaleLowerCase('vi').normalize('NFD').replace(/[\u03
 const norm=(s:string)=>fold(s);
 const chooseGroup=(m:string):MainVertical|undefined=>{const t=norm(m);if(/^(?:1|chuyen nguoi|cho nguoi|dat xe|thue xe|di xe)$/u.test(t)||/\b(?:chuyen nguoi|cho nguoi|dat xe theo chuyen|thue xe theo lich trinh)\b/u.test(t))return 'chuyen_nguoi';if(/^(?:2|chuyen hang|gui hang|van chuyen hang|cho hang)$/u.test(t)||/\b(?:chuyen hang|gui hang|van chuyen hang|cho hang)\b/u.test(t))return 'chuyen_hang';if(/^(?:3|du lich|tour|khach san)$/u.test(t)||/\b(?:du lich|tour|khach san)\b/u.test(t))return 'du_lich';return undefined;};
 const chooseSub=(m:string,g:MainVertical):SubVertical|undefined=>{const t=norm(m);const n=Number(t);if(Number.isInteger(n)&&n>=1&&n<=SUBS[g].length)return SUBS[g][n-1];if(g==='chuyen_nguoi'){if(/\b(?:ride|dat xe theo chuyen|xe theo chuyen|theo chuyen|mot chuyen|1 chuyen)\b/u.test(t))return 'ride';if(/\b(?:rental|thue xe|thue theo lich trinh|lich trinh|thue xe theo ngay)\b/u.test(t))return 'rent';}if(g==='chuyen_hang'){if(/\b(?:express|chuyen phat nhanh|gui hang nhanh|giao hang nhanh)\b/u.test(t))return 'express';if(/\b(?:truck|thue xe tai|xe tai|chuyen do|chuyen nha)\b/u.test(t))return 'truck';}if(g==='du_lich'&&/\b(?:tour|khach san|dat tour|dat khach san)\b/u.test(t))return 'tour';};
-async function classifySelectionWithQwen(message:string,group?:MainVertical,history:any[]=[],timeoutMs=20_000):Promise<{group?:MainVertical;service?:SubVertical;model?:string;elapsedMs?:number}> {
+async function classifySelectionWithQwen(message:string,group?:MainVertical,history:any[]=[],timeoutMs=90_000):Promise<{group?:MainVertical;service?:SubVertical;model?:string;elapsedMs?:number}> {
  const system='Phân loại một câu trả lời cho menu dịch vụ Đi Chung. Nếu đang hỏi nhóm: mainVertical là chuyen_nguoi, chuyen_hang, du_lich. Nếu đã có nhóm, chỉ chọn subVertical thuộc nhóm: chuyen_nguoi => ride/rent; chuyen_hang => express/truck; du_lich => tour. Nếu câu không chọn rõ, trả unknown. Chỉ trả JSON {"mainVertical":"...","subVertical":"..."}; không trả lời người dùng.';
  const result=await callPassengerQwen(system,{message,selectedGroup:group||'unknown',recentHistory:history.slice(-2).map(x=>({role:x.role||x.sender,content:x.content||x.text||''}))},100,timeoutMs);
  const value=parsePassengerQwenJson(result.text);
@@ -106,13 +106,18 @@ export async function routeConversation(message:string,history:any[]=[],current:
   if(!group&&selectedGroup)group=selectedGroup;
   service=selectedSub as SubVertical;const info={...baseInfo({}),mainVertical:group,subVertical:service,completionRate:0,isComplete:false,isConfirmed:false,missingFields:[],missingKeys:[],nextAction:'ASK_FIELD',nextQuestion:initialQuestion[service]};
   if(service==='express')Object.assign(info,evaluateCompleteness(info,true),{nextQuestion:initialQuestion[service]});
-  else {const required=setups[service].fields.filter(f=>!f.optional);Object.assign(info,{serviceDraft:{fields:{},ready:false,missing:required.map(f=>f.label)},missingFields:required.map(f=>f.label),missingKeys:required.map(f=>f.key),nextMissingKey:({ride:'pickupAddress',rent:'pickupAddress',truck:'pickupAddress',tour:'destination'} as Record<string,string>)[service]||required[0]?.key});}
+  else {const required=setups[service].fields.filter(f=>!f.optional&&!f.afterQuote);Object.assign(info,{serviceDraft:{fields:{},ready:false,missing:required.map(f=>f.label)},missingFields:required.map(f=>f.label),missingKeys:required.map(f=>f.key),nextMissingKey:({ride:'pickupAddress',rent:'pickupAddress',truck:'pickupAddress',tour:'destination'} as Record<string,string>)[service]||required[0]?.key});}
   trace({node:'service_router',status:'ok',reason:'SERVICE_SELECTED',detail:{group,service}});return done(`Dạ, anh/chị đã chọn ${SERVICE_LABELS[service]}. ${initialQuestion[service]}`,info,[],source,'SERVICE_SELECTED');
  }
  current={...current,mainVertical:group,subVertical:service};trace({node:'service_router',status:'ok',reason:'ACTIVE_SERVICE',detail:{group,service}});
- if(current.serviceDraft?.confirmationStatus==='quote_pending'){
+ if(current.serviceDraft?.confirmationStatus==='quote_pending'&&current.serviceDraft?.quoteStatus!=='quoted'){
   trace({node:'quote_pending_guard',status:'ok',reason:'NO_QUOTE_API_AUTO_REPLY_SUPPRESSED'});
   const paused=done('',current,[],'rule','QUOTE_PENDING_MANUAL');
+  return {...paused,suppressed:true};
+ }
+ if(current.serviceDraft?.confirmationStatus==='customer_confirmed'){
+  trace({node:'customer_confirmed_guard',status:'ok',reason:'MANUAL_FOLLOWUP_AFTER_CUSTOMER_CONFIRMATION'});
+  const paused=done('',current,[],'rule','CUSTOMER_CONFIRMED_MANUAL');
   return {...paused,suppressed:true};
  }
  let result;

@@ -5,7 +5,8 @@ import { runCargoAgentTurn } from './agent';
 export const cargoTransportRouter = Router();
 const jobs = new Map<string, { createdAt: number; status: 'running' | 'done' | 'error'; result?: unknown; error?: string }>();
 const TTL = 30 * 60 * 1000;
-const JOB_TIMEOUT_MS = 60 * 1000;
+// Leave room for one full 90-second Qwen request plus route/polling overhead.
+const JOB_TIMEOUT_MS = 180 * 1000;
 
 cargoTransportRouter.post('/api/cargo-transport/agent-turn', (req, res) => {
   const { experimentId, message, history, currentInfo } = req.body || {};
@@ -16,7 +17,7 @@ cargoTransportRouter.post('/api/cargo-transport/agent-turn', (req, res) => {
   const timeout = setTimeout(() => {
     const job = jobs.get(jobId);
     if (job?.status === 'running') {
-      jobs.set(jobId, { createdAt: Date.now(), status: 'error', error: 'CHAT_JOB_TIMEOUT: Qwen/Gemini processing exceeded 1 minute' });
+      jobs.set(jobId, { createdAt: Date.now(), status: 'error', error: 'CHAT_JOB_TIMEOUT: Qwen/Gemini processing exceeded 3 minutes' });
       console.error(`[Cargo Agent] turn timed out after ${JOB_TIMEOUT_MS}ms`, { experimentId, jobId });
     }
   }, JOB_TIMEOUT_MS);

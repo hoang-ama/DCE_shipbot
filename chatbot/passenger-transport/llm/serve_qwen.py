@@ -75,6 +75,48 @@ def load_model():
     )
     _model.eval()
 
+def _chat_prompt(system: str, user_input: object) -> str:
+    text = json.dumps(user_input, ensure_ascii=False)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": text}]
+    try:
+        return _tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    except TypeError:
+        return _tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+
+def _fit_conversation_prompt(system: str, user_input: object) -> str:
+    history = user_input.get("conversationHistory") if isinstance(user_input, dict) else None
+    if not isinstance(history, list):
+        return _chat_prompt(system, user_input)
+
+    def prompt_from(start: int) -> str:
+        candidate = dict(user_input)
+        candidate["conversationHistory"] = history[start:]
+        return _chat_prompt(system, candidate)
+
+    def token_count(prompt: str) -> int:
+        return len(_tokenizer(prompt, truncation=False)["input_ids"])
+
+    start = 0
+    prompt = prompt_from(start)
+    count = token_count(prompt)
+    if count > MAX_INPUT_TOKENS:
+        low, high = 0, len(history)
+        # First verify that the fixed prompt and newest message fit without old history.
+        if token_count(prompt_from(high)) > MAX_INPUT_TOKENS:
+            raise ValueError(f"QWEN_INPUT_EXCEEDS_CONTEXT: fixed prompt exceeds {MAX_INPUT_TOKENS} tokens")
+        while low < high:
+            middle = (low + high) // 2
+            if token_count(prompt_from(middle)) <= MAX_INPUT_TOKENS:
+                high = middle
+            else:
+                low = middle + 1
+        start = low
+        prompt = prompt_from(start)
+        count = token_count(prompt)
+
+    print(f"[Qwen worker] Prompt tokens: {count}/{MAX_INPUT_TOKENS}; conversation history: kept {len(history) - start}/{len(history)} messages.")
+    return prompt
+
 def generate(system: str, user_input: object, max_new_tokens: int, should_stop=None) -> tuple[str, int]:
     if should_stop is None:
         _generation_lock.acquire()
@@ -90,13 +132,14 @@ def generate(system: str, user_input: object, max_new_tokens: int, should_stop=N
 
     try:
         load_model()
-        text = json.dumps(user_input, ensure_ascii=False)
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": text}]
-        try:
-            prompt = _tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
-        except TypeError:
-            prompt = _tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        encoded = _tokenizer(prompt, return_tensors="pt", truncation=True, max_length=MAX_INPUT_TOKENS)
+        prompt = _fit_conversation_prompt(system, user_input)
+        has_budgeted_history = isinstance(user_input, dict) and isinstance(user_input.get("conversationHistory"), list)
+        encoded = _tokenizer(
+            prompt,
+            return_tensors="pt",
+            truncation=not has_budgeted_history,
+            **({} if has_budgeted_history else {"max_length": MAX_INPUT_TOKENS}),
+        )
         input_device = _model.get_input_embeddings().weight.device
         encoded = {key: value.to(input_device) for key, value in encoded.items()}
         stopping_criteria = None
