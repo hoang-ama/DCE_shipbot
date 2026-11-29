@@ -76,7 +76,7 @@ export async function expressStep(message:string,history:any[],current:any,call:
    const started=Date.now();
    const extracted=await extractWithQwen({
     message,service:'Chuyển phát nhanh',
-    instructions:'Trích xuất riêng dữ kiện khách vừa nêu hoặc sửa trong tin nhắn mới nhất. Không trả lời khách. Chỉ trả các trường có bằng chứng; không tự suy luận hoặc xóa trường.',
+    instructions:'Trích xuất riêng dữ kiện khách vừa nêu hoặc sửa trong tin nhắn mới nhất. Không trả lời khách. Chỉ trả các trường có bằng chứng; không tự suy luận hoặc xóa trường. PHÂN BIỆT ĐỊA CHỈ BẮT BUỘC: pickup là nơi lấy hàng/người gửi, destination là nơi giao hàng/người nhận. Cụm “điểm lấy hàng”, “lấy hàng tại/ở”, “địa chỉ lấy” luôn gán địa chỉ theo sau vào pickup; cụm “điểm giao hàng”, “giao hàng đến/tại/tới”, “địa chỉ giao” luôn gán vào destination. Ví dụ “điểm lấy hàng tại 293 phố Vọng, Hà Nội” => chỉ pickup="293 phố Vọng, Hà Nội"; tuyệt đối không gán sang destination. “điểm giao hàng tại xã Vĩnh Bảo, thành phố Hải Phòng” => chỉ destination="xã Vĩnh Bảo, thành phố Hải Phòng". Nếu một câu có cả hai nhãn, tách và gán từng địa chỉ đúng nhãn. Khi khách nói “nhầm rồi”, “sửa lại”, “ý tôi là”, ưu tiên thông tin được nói rõ trong tin nhắn mới nhất và cập nhật đúng trường, không giữ giá trị cũ cho trường vừa sửa. Nhãn lấy/giao rõ trong tin nhắn mới nhất ưu tiên hơn câu hỏi trước đó của bot và dữ liệu lịch sử; không bao giờ đảo hai địa chỉ theo thứ tự xuất hiện, không sao chép một địa chỉ sang cả hai trường. Chỉ khi tin nhắn không có nhãn lấy/giao mới dùng câu hỏi gần nhất của bot để phân biệt; nếu vẫn mơ hồ thì không đoán địa chỉ.' ,
     fields:expressQwenFields,
     history:recentHistory(history,message).slice(-7),
     timeoutMs:qwenTimeoutMs,

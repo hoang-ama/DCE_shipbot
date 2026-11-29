@@ -40,7 +40,9 @@ const initialQuestion:Record<SubVertical,string>={ride:'Anh/chị muốn đón x
 const legacyShipment=(i:any)=>Boolean(i.sender?.address||i.receiver?.address||i.cargo?.name||i.deliveryTime||i.isConfirmed||i.trackingCode);
 export async function routeConversation(message:string,history:any[]=[],current:any={},options:{debug?:boolean;call?:ModelCall;channel?:'web'|'zalo';qwenDeadlineAt?:number}={}): Promise<any> {
  const start=Date.now(),steps:AITraceStep[]=[];const call=options.call||callGemini;history=Array.isArray(history)?history:[];let resetIndex=-1;for(let i=history.length-1;i>=0;i--){const h=history[i];if(h&&(h.role||h.sender)==='user'&&/^(?:đổi dịch vụ|chọn lại dịch vụ|menu|tạo đơn mới|đơn mới|reset)$/iu.test(String(h.content||h.text||'').trim())){resetIndex=i;break;}}if(resetIndex>=0)history=history.slice(resetIndex+1);current=baseInfo(current);message=String(message||'').trim();
- const trace=(s:AITraceStep)=>steps.push({...s,detail:options.debug&&s.detail?safeDetail(s.detail):undefined});
+ // Trace payloads are sanitized before they can be returned or persisted. Keep them
+ // available in production too, so the CRM AI trace has the same diagnostics as local.
+ const trace=(s:AITraceStep)=>steps.push({...s,detail:s.detail?safeDetail(s.detail):undefined});
  function done(reply:string,shippingInfo:any,quickReplies:string[]=[],source:AITraceSource='rule',reason='SERVICE_ROUTER'){
   // The model used for extraction is not necessarily the author of the customer-facing reply.
   // Prefer the explicit output node so Qwen extraction does not mislabel a rule-generated question.
