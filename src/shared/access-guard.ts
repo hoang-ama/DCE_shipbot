@@ -55,6 +55,7 @@ function requiresAdminAuth(pathNormalized: string): boolean {
     pathNormalized.startsWith('/api/pricing/routes') ||
     pathNormalized === '/api/asterisk/calls' ||
     pathNormalized === '/api/zalo/status' ||
+    pathNormalized === '/api/zalo/live' ||
     pathNormalized === '/api/zalo/update-token' ||
     pathNormalized === '/api/zalo/refresh-now' ||
     pathNormalized === '/api/zalo/send-order-bill' ||

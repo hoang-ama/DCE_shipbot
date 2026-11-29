@@ -70,7 +70,9 @@ await startWorkerIfNeeded();
 serverProcess = spawn(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'server.ts'], {
   cwd: root,
   stdio: 'inherit',
-  env: process.env,
+  // Local dev must use Vite middleware even when .env sets NODE_ENV=production
+  // for Docker/production builds; otherwise it serves a stale dist/ bundle.
+  env: { ...process.env, NODE_ENV: 'development' },
 });
 serverProcess.on('error', (error) => {
   console.error('[dev] Could not start Node server:', error.message);

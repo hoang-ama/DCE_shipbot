@@ -14,6 +14,7 @@ interface HeaderProps {
   onOpenDispatch?: () => void;
   isAuthRequired?: boolean;
   onOpenAdminLogin?: () => void;
+  onOpenQwenRouter?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -29,6 +30,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenDispatch,
   isAuthRequired,
   onOpenAdminLogin,
+  onOpenQwenRouter,
 }) => {
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-xs print:hidden">
@@ -122,13 +124,13 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           {/* AI Status Badge */}
-          <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-blue-50 text-xs font-semibold text-blue-700 border border-blue-200">
+          <button type="button" onClick={onOpenQwenRouter} className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-blue-50 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors" title="Chọn nơi chạy Qwen và kiểm tra kết nối">
             <span className="relative flex h-2 w-2">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
             </span>
-            <span title="Rule-based → Qwen → Gemini. Xem model thực tế trong Luồng AI.">AI Router</span>
-          </div>
+            <span>AI Router</span>
+          </button>
 
           {/* Sample Prompts */}
           <button

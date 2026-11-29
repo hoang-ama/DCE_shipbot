@@ -3,6 +3,7 @@ import { SERVICE_LABELS, type SubVertical, type ServiceDraft } from '../../share
 import { baseInfo, includesSpan } from '../validation/field-check';
 import { ChainError, errorDetail } from '../chains/trace';
 import type { AITraceStep } from '../../shared/types';
+import { SUPPORT_MESSAGE } from '../../shared/support-message';
 import { extractWithQwen, isPriceQuestion, NO_QUOTE_API_REPLY } from './qwen-client';
 import { callPassengerQwen, parsePassengerQwenJson } from '../../../chatbot/passenger-transport/qwen-client';
 
@@ -133,7 +134,7 @@ function ruleConfirmation(message: string): ConfirmationDecision {
   if (/^(?:(?:da|vang|uh|um)\s+)?(?:dung(?: roi)?|chinh xac|chuan(?: roi)?|xac nhan|em xac nhan|anh xac nhan|chi xac nhan|dong y|ok|oke|okay|yes|confirm)(?:\s+(?:nhe|a|em|roi))?$/u.test(text)) return 'confirm';
   return 'unclear';
 }
-async function qwenConfirmation(message: string, history: any[], setup: BookingSetup, fields: Record<string, string>, timeoutMs = 180_000) {
+async function qwenConfirmation(message: string, history: any[], setup: BookingSetup, fields: Record<string, string>, timeoutMs = 20_000) {
   const system = `Khách vừa xem bản tóm tắt thông tin ${SERVICE_LABELS[setup.service]}. Chỉ phân loại tin nhắn mới nhất là khách xác nhận bản tóm tắt (confirm), từ chối/chưa đúng (reject), hay chưa rõ (unclear). Nếu khách hỏi thêm hoặc nói nội dung không thể hiện rõ đồng ý/từ chối thì chọn unclear. Không trích xuất trường, không trả lời khách. Chỉ trả JSON {"decision":"confirm|reject|unclear"}.`;
   const result = await callPassengerQwen(system, {
     latestMessage: message,
@@ -144,6 +145,15 @@ async function qwenConfirmation(message: string, history: any[], setup: BookingS
   const decision = parsed?.decision;
   if (!['confirm', 'reject', 'unclear'].includes(decision)) throw new Error('QWEN_CONFIRMATION_SCHEMA');
   return { decision: decision as ConfirmationDecision, elapsedMs: result.elapsedMs, model: result.model, rawOutput: result.text };
+}
+
+async function geminiConfirmation(message: string, history: any[], setup: BookingSetup, fields: Record<string, string>, call: ModelCall) {
+  const schema = { type: Type.OBJECT, required: ['decision', 'reply'], properties: { decision: { type: Type.STRING, enum: ['confirm', 'reject', 'unclear'] }, reply: { type: Type.STRING } } };
+  const system = `Phân loại phản hồi của khách sau khi xem tóm tắt đặt dịch vụ ${SERVICE_LABELS[setup.service]}. Chọn confirm chỉ khi khách đồng ý rõ ràng; reject khi khách nói thông tin sai/chưa đúng; unclear nếu hỏi thêm hoặc không rõ. Không suy diễn sự đồng ý. Nếu khách hỏi một câu cụ thể, trả lời ngắn gọn, chỉ dựa trên hội thoại/tóm tắt đã có; không báo giá, không khẳng định đã đặt hoặc đã chuyển cho nhân viên. Nếu không có câu hỏi, reply có thể là chuỗi rỗng. Chỉ trả JSON.`;
+  const result = await call(system, { latestMessage: message, recentHistory: recentHistory(history, message).slice(-7), summary: fields }, schema);
+  const decision = result.value?.decision;
+  if (!['confirm', 'reject', 'unclear'].includes(decision) || typeof result.value?.reply !== 'string') throw new Error('GEMINI_CONFIRMATION_SCHEMA');
+  return { decision: decision as ConfirmationDecision, reply: result.value.reply.trim().slice(0, 1200), detail: result.detail };
 }
 
 function confirmationSummary(setup: BookingSetup, fields: Record<string, string>) {
@@ -160,15 +170,16 @@ function confirmationSummary(setup: BookingSetup, fields: Record<string, string>
 
 const fieldsSchema = (setup: BookingSetup) => ({
   type: Type.OBJECT,
-  required: ['fields', 'clearFields'],
+  required: ['fields', 'clearFields', 'reply'],
   properties: {
     fields: { type: Type.OBJECT, properties: Object.fromEntries(setup.fields.map((field) => [field.key, { type: Type.STRING }])) },
     clearFields: { type: Type.ARRAY, items: { type: Type.STRING, enum: setup.fields.map((field) => field.key) } },
+    reply: { type: Type.STRING },
   },
 });
 
 async function geminiExtract(setup: BookingSetup, message: string, history: any[], fields: Record<string, string>, call: ModelCall) {
-  const system = `Bạn là bước dự phòng xác nhận/trích xuất dữ liệu dịch vụ ${SERVICE_LABELS[setup.service]}. ${setup.instructions}\nĐọc tối đa 7 lượt gần nhất và đối chiếu tin nhắn mới nhất với dữ liệu hiện có. Trả JSON {"fields":{},"clearFields":[]}. Chỉ đưa vào fields các giá trị được khách nói rõ ở tin mới nhất. Chỉ đưa key vào clearFields khi khách nói rõ muốn xóa/bỏ trường đó; tuyệt đối không coi việc không nhắc lại là xóa. Không tự điền dữ liệu, không trả lời khách, không báo giá.`;
+  const system = `Bạn là trợ lý dự phòng cho dịch vụ ${SERVICE_LABELS[setup.service]}. ${setup.instructions}\nĐọc tối đa 7 lượt gần nhất và đối chiếu tin nhắn mới nhất với dữ liệu hiện có. Trả JSON {"fields":{},"clearFields":[],"reply":"..."}. Chỉ đưa vào fields các giá trị được khách nói rõ ở tin mới nhất. Chỉ đưa key vào clearFields khi khách nói rõ muốn xóa/bỏ trường đó; tuyệt đối không coi việc không nhắc lại là xóa. reply phải trả lời câu hỏi/yêu cầu mới nhất của khách một cách tự nhiên, dựa trên thông tin có sẵn; nếu đang thu thập thông tin thì chỉ hỏi tối đa hai trường còn thiếu. Không tự báo giá, không tuyên bố đã đặt xe/chuyển cho nhân viên, không tự bịa chính sách. Nếu không biết câu trả lời, nói rõ nhân viên cần hỗ trợ.`;
   return call(system, { message, history: recentHistory(history, message).slice(-7), currentInfo: fields }, fieldsSchema(setup));
 }
 
@@ -181,7 +192,7 @@ async function geminiFinalReview(setup: BookingSetup, message: string, history: 
   return call(system, { latestMessage: message, recentHistory: recentHistory(history, message).slice(-7), completeFields: fields }, schema);
 }
 
-export async function bookingStep(setup: BookingSetup, message: string, history: any[], current: any, call: ModelCall, trace: (step: AITraceStep) => void, qwenTimeoutMs = 180_000) {
+export async function bookingStep(setup: BookingSetup, message: string, history: any[], current: any, call: ModelCall, trace: (step: AITraceStep) => void, qwenTimeoutMs = 20_000) {
   const info = baseInfo(current);
   const previousFields = { ...(info.serviceDraft?.fields || {}) } as Record<string, string>;
   const fields: Record<string, string> = {};
@@ -201,9 +212,11 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
   let finalAuditValid = false;
   let finalAuditFailed = false;
   let geminiCreditsExhausted = false;
+  let geminiFailed = false;
 
   if (info.serviceDraft?.confirmationStatus === 'awaiting_confirmation' && !isCorrectionMessage(message) && !Object.keys(rulePatch).length) {
     let decision = ruleConfirmation(message);
+    let geminiConfirmationReply = '';
     trace({ node: `${setup.service}_confirmation_rule`, status: decision === 'unclear' ? 'skip' : 'ok', reason: decision === 'confirm' ? 'CONFIRMATION_RECOGNIZED' : decision === 'reject' ? 'CONFIRMATION_REJECTED' : 'RULE_UNCLEAR' });
     if (decision === 'unclear') {
       try {
@@ -212,16 +225,38 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
         trace({ node: `${setup.service}_confirmation_qwen`, status: 'ok', reason: 'CONFIRMATION_CLASSIFIED', elapsedMs: result.elapsedMs, detail: { decision, model: result.model, rawOutput: result.rawOutput } });
       } catch (error) {
         trace({ node: `${setup.service}_confirmation_qwen`, status: 'error', reason: 'QWEN_CONFIRMATION_FAILED', detail: errorDetail(error) });
+        try {
+          const started = Date.now();
+          const fallback = await geminiConfirmation(message, history, setup, fields, call);
+          decision = fallback.decision;
+          geminiConfirmationReply = fallback.reply;
+          source = 'gemini';
+          trace({ node: `${setup.service}_confirmation_gemini`, status: 'ok', reason: 'GEMINI_CONFIRMATION_CLASSIFIED', elapsedMs: Date.now() - started, detail: { ...fallback.detail, decision } });
+        } catch (geminiError) {
+          geminiFailed = true;
+          source = 'rule_fallback';
+          trace({ node: `${setup.service}_confirmation_gemini`, status: 'error', reason: geminiError instanceof ChainError ? geminiError.code : 'GEMINI_ERROR', detail: geminiError instanceof ChainError ? geminiError.detail : errorDetail(geminiError) });
+        }
       }
+
+    if (geminiFailed) {
+      const serviceDraft = { ...info.serviceDraft, fields, ready: true, missing: [], needsStaff: true, confirmationStatus: 'awaiting_confirmation' as const };
+      const shippingInfo = { ...info, serviceDraft, missingFields: [], missingKeys: [], isComplete: false, isConfirmed: false, nextAction: 'NEEDS_STAFF', nextQuestion: SUPPORT_MESSAGE };
+      trace({ node: 'rule_ops_fallback', status: 'ok', reason: 'GEMINI_UNAVAILABLE_HANDOFF', detail: { output: SUPPORT_MESSAGE } });
+      return { reply: SUPPORT_MESSAGE, shippingInfo, quickReplies: [], source: 'rule_fallback' as const };
     }
+  }
 
     const accepted = decision === 'confirm';
     const confirmationStatus = accepted ? 'quote_pending' : 'awaiting_confirmation';
-    const reply = accepted
+    const reply = decision === 'unclear' && geminiConfirmationReply
+      ? geminiConfirmationReply
+      : accepted
       ? 'Dạ, em đã ghi nhận anh/chị xác nhận thông tin. Anh/chị chờ em một chút, em kiểm tra giá rồi báo lại ạ.'
       : decision === 'reject'
         ? 'Dạ, anh/chị cho em biết mục thông tin nào cần chỉnh nhé. Nếu các thông tin đã đúng, anh/chị xác nhận giúp em ạ.'
         : 'Anh/chị xác nhận giúp em: thông tin trên đã đúng chưa ạ? Nếu cần sửa, mình cho em biết mục cần chỉnh nhé.';
+    const safeReply = /(?:\d[\d., ]*\s*(?:đồng|vnđ|vnd|₫)|đã\s+(?:đặt xe|đặt phòng|thanh toán|điều xe|chuyển cho nhân viên))/iu.test(reply) ? SUPPORT_MESSAGE : reply;
     const serviceDraft = { ...info.serviceDraft, fields, ready: true, missing: [], needsStaff: accepted, confirmationStatus };
     const shippingInfo = {
       ...info,
@@ -231,10 +266,10 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
       isComplete: false,
       isConfirmed: false,
       nextAction: accepted ? 'QUOTE_PENDING_MANUAL' : 'AWAIT_CONFIRMATION',
-      nextQuestion: reply,
+      nextQuestion: safeReply,
     };
-    trace({ node: 'rule_confirmation_reply', status: 'ok', reason: accepted ? 'QUOTE_PENDING_NO_API' : decision === 'reject' ? 'ASK_FOR_CORRECTION' : 'ASK_CONFIRMATION_AGAIN', detail: { decision, output: reply } });
-    return { reply, shippingInfo, quickReplies: [], source: 'rule' as const };
+    trace({ node: source === 'gemini' ? `${setup.service}_gemini_confirmation_reply` : 'rule_confirmation_reply', status: 'ok', reason: accepted ? 'QUOTE_PENDING_NO_API' : decision === 'reject' ? 'ASK_FOR_CORRECTION' : source === 'gemini' ? 'GEMINI_ANSWERED_CONFIRMATION_QUESTION' : 'ASK_CONFIRMATION_AGAIN', detail: { decision, output: safeReply } });
+    return { reply: safeReply, shippingInfo, quickReplies: [], source };
   }
 
   if (message.trim() && isPriceQuestion(message)) {
@@ -277,7 +312,7 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
       const started = Date.now();
       try {
         const result = await geminiExtract(setup, message, history, fields, call);
-        if (!result.value || typeof result.value.fields !== 'object' || !result.value.fields || Array.isArray(result.value.fields) || !Array.isArray(result.value.clearFields)) throw new Error('GEMINI_EXTRACTION_SCHEMA');
+        if (!result.value || typeof result.value.fields !== 'object' || !result.value.fields || Array.isArray(result.value.fields) || !Array.isArray(result.value.clearFields) || typeof result.value.reply !== 'string') throw new Error('GEMINI_EXTRACTION_SCHEMA');
         const geminiPatch = result.value.fields as Record<string, unknown>;
         const geminiClear = result.value.clearFields.filter((key: unknown): key is string => typeof key === 'string' && setup.fields.some((field) => field.key === key));
         if (qwenFailed) patch = { ...patch, ...geminiPatch };
@@ -289,8 +324,10 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
         clearFields = confirmedClears;
         trace({ node: `${setup.service}_gemini_fallback`, status: 'ok', reason: qwenFailed ? 'QWEN_FALLBACK_EXTRACTED' : 'GEMINI_CONFIRMED_FIELD_CHANGE', elapsedMs: Date.now() - started, detail: { ...result.detail, confirmedClears } });
         source = 'gemini';
+        if (qwenFailed) reply = result.value.reply.trim().slice(0, 1600);
       } catch (error) {
         geminiCreditsExhausted ||= isGeminiCreditsExhausted(error);
+        geminiFailed = true;
         trace({ node: `${setup.service}_gemini_fallback`, status: 'error', reason: error instanceof ChainError ? error.code : 'GEMINI_ERROR', detail: error instanceof ChainError ? error.detail : errorDetail(error) });
         // If confirmation fails, keep the last accepted value. Never erase a field on an unverified model signal.
         clearFields = [];
@@ -314,7 +351,7 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
 
   const missing = required.filter((field) => !fields[field.key]);
   let ready = !setup.flexible && missing.length === 0;
-  if (ready && !reply) {
+  if (ready && !reply && !geminiFailed) {
     const started = Date.now();
     try {
       const audit = await geminiFinalReview(setup, message, history, fields, call);
@@ -329,15 +366,17 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
     } catch (error) {
       geminiCreditsExhausted ||= isGeminiCreditsExhausted(error);
       trace({ node: `${setup.service}_gemini_final_review`, status: 'error', reason: error instanceof ChainError ? error.code : 'GEMINI_ERROR', detail: error instanceof ChainError ? error.detail : errorDetail(error) });
-      // Local field validation and grounding are already complete. If Gemini is unavailable,
-      // let the customer inspect and confirm the summary instead of blocking the conversation.
+      geminiFailed = true;
       finalAuditFailed = true;
     }
   }
 
   const stillMissing = required.filter((field) => !fields[field.key]);
   const readyForCustomerConfirmation = !setup.flexible && ready && stillMissing.length === 0 && (finalAuditValid || finalAuditFailed);
-  if (!reply) {
+  if (geminiFailed) {
+    reply = SUPPORT_MESSAGE;
+    source = 'rule_fallback';
+  } else if (!reply) {
     if (readyForCustomerConfirmation) reply = confirmationSummary(setup, fields);
     else if (stillMissing.length) reply = ruleQuestions(stillMissing, history);
     else if (rejected.length) reply = 'Dạ, thông tin này chưa đủ rõ để em ghi nhận. Anh/chị diễn đạt lại giúp em nhé ạ.';
@@ -345,17 +384,17 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
     else reply = setup.completion;
   }
   const ruleAndQwenFailed = Object.keys(rulePatch).length === 0 && (qwenFailed || rejected.length > 0);
-  if (geminiCreditsExhausted && ruleAndQwenFailed) {
+  if (!geminiFailed && geminiCreditsExhausted && ruleAndQwenFailed) {
     reply = `${reply} ${OPS_SUPPORT_ON_AI_CREDITS_EXHAUSTED}`.trim();
     trace({ node: 'rule_ops_fallback', status: 'ok', reason: 'GEMINI_CREDITS_EXHAUSTED', detail: { ruleExtraction: 'no usable fields', qwenExtraction: 'failed or rejected', reply: OPS_SUPPORT_ON_AI_CREDITS_EXHAUSTED } });
   }
   if (/(?:\d[\d., ]*\s*(?:đồng|vnđ|vnd|₫)|đã\s+(?:đặt xe|đặt phòng|thanh toán|điều xe|chuyển cho nhân viên))/iu.test(reply)) reply = NO_QUOTE_API_REPLY;
 
-  // In these service drafts, LLMs extract/review data only; the rule layer writes every customer-facing response.
-  source = 'rule';
-  trace({ node: 'rule_reply', status: 'ok', reason: readyForCustomerConfirmation ? 'RULE_CONFIRMATION_SUMMARY' : stillMissing.length ? 'RULE_FOLLOWUP_SELECTED' : 'RULE_RESPONSE_CREATED', detail: { output: reply, askedMissingKeys: stillMissing.slice(0, 2).map((field) => field.key) } });
+  // Normal responses remain rule-based; during Qwen failure Gemini owns fallback answer generation.
+  if (!geminiFailed && !(source === 'gemini' && qwenFailed)) source = 'rule';
+  trace({ node: source === 'gemini' ? 'gemini_fallback_reply' : 'rule_reply', status: 'ok', reason: source === 'gemini' ? 'GEMINI_FALLBACK_RESPONSE' : geminiFailed ? 'GEMINI_UNAVAILABLE_HANDOFF' : readyForCustomerConfirmation ? 'RULE_CONFIRMATION_SUMMARY' : stillMissing.length ? 'RULE_FOLLOWUP_SELECTED' : 'RULE_RESPONSE_CREATED', detail: { output: reply, askedMissingKeys: stillMissing.slice(0, 2).map((field) => field.key) } });
 
-  const serviceDraft: ServiceDraft = { fields, ready: readyForCustomerConfirmation, missing: stillMissing.map((field) => field.label), needsStaff: false, ...(readyForCustomerConfirmation ? { confirmationStatus: 'awaiting_confirmation' as const } : {}) };
+  const serviceDraft: ServiceDraft = { fields, ready: readyForCustomerConfirmation, missing: stillMissing.map((field) => field.label), needsStaff: geminiFailed, ...(readyForCustomerConfirmation ? { confirmationStatus: 'awaiting_confirmation' as const } : {}) };
   const shippingInfo = {
     ...info,
     serviceDraft,
@@ -366,7 +405,7 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
     isConfirmed: false,
     nextQuestion: reply,
     nextMissingKey: stillMissing[0]?.key,
-    nextAction: readyForCustomerConfirmation ? 'AWAIT_CONFIRMATION' : 'ASK_FIELD',
+    nextAction: geminiFailed ? 'NEEDS_STAFF' : readyForCustomerConfirmation ? 'AWAIT_CONFIRMATION' : 'ASK_FIELD',
   };
   return { reply, shippingInfo, quickReplies: [], source };
 }

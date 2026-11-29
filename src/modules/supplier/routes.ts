@@ -55,22 +55,34 @@ router.get('/api/config/routing', async (_req: Request, res: Response) => {
 router.post('/api/config/routing', async (req: Request, res: Response) => {
   const { opsPhone, supplierName, supplierPhone } = req.body || {};
 
-  if (typeof opsPhone === 'string' && opsPhone.trim()) {
-    supplierState.dceOpsPhone = opsPhone.trim();
+  if (typeof opsPhone === 'string') {
+    const nextPhone = opsPhone.trim();
+    if (nextPhone && !/^(?:0\d{9}|\+?84\d{9,10})$/.test(nextPhone.replace(/[\s.-]/g, ''))) {
+      return res.status(400).json({ error: 'Số Ops không đúng định dạng. Hãy nhập số điện thoại Việt Nam.' });
+    }
+    if (nextPhone !== supplierState.dceOpsPhone) supplierState.dceOpsUserId = '';
+    supplierState.dceOpsPhone = nextPhone;
   }
-  if (typeof supplierName === 'string' && supplierName.trim()) {
+  if (typeof supplierName === 'string') {
     supplierState.defaultSupplierName = supplierName.trim();
   }
-  if (typeof supplierPhone === 'string' && supplierPhone.trim()) {
-    supplierState.defaultSupplierPhone = supplierPhone.trim();
+  if (typeof supplierPhone === 'string') {
+    const nextPhone = supplierPhone.trim();
+    if (nextPhone && !/^(?:0\d{9}|\+?84\d{9,10})$/.test(nextPhone.replace(/[\s.-]/g, ''))) {
+      return res.status(400).json({ error: 'Số Supplier không đúng định dạng. Hãy nhập số điện thoại Việt Nam.' });
+    }
+    if (nextPhone !== supplierState.defaultSupplierPhone) supplierState.defaultSupplierUserId = '';
+    supplierState.defaultSupplierPhone = nextPhone;
   }
 
   if (databaseState.dbPool) {
     try {
       const pairs: Array<[string, string]> = [
         ['dce_ops_phone', supplierState.dceOpsPhone],
+        ['dce_ops_user_id', supplierState.dceOpsUserId],
         ['default_supplier_name', supplierState.defaultSupplierName],
         ['default_supplier_phone', supplierState.defaultSupplierPhone],
+        ['default_supplier_user_id', supplierState.defaultSupplierUserId],
       ];
       for (const [k, v] of pairs) {
         await databaseState.dbPool.query(
@@ -95,6 +107,43 @@ router.post('/api/config/routing', async (req: Request, res: Response) => {
     isSupplierLinked: Boolean(supplierState.defaultSupplierUserId),
     message: 'Đã lưu cấu hình Điều phối Ops & Nhà cung cấp mặc định thành công!',
   });
+});
+
+router.post('/api/config/routing/remove-role', async (req: Request, res: Response) => {
+  const role = req.body?.role;
+  if (role !== 'ops' && role !== 'supplier') {
+    return res.status(400).json({ error: 'Vai trò cần xóa không hợp lệ.' });
+  }
+
+  const settings = role === 'ops'
+    ? [['dce_ops_phone', ''], ['dce_ops_user_id', '']]
+    : [['default_supplier_name', ''], ['default_supplier_phone', ''], ['default_supplier_user_id', '']];
+
+  if (databaseState.dbPool) {
+    try {
+      for (const [key, value] of settings) {
+        await databaseState.dbPool.query(
+          `INSERT INTO bot_settings (key, value, updated_at) VALUES ($1, $2, NOW())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+          [key, value]
+        );
+      }
+    } catch (err: any) {
+      console.error('[API /api/config/routing/remove-role] DB save error:', err?.message);
+      return res.status(500).json({ error: 'Không lưu được thay đổi vào PostgreSQL.' });
+    }
+  }
+
+  if (role === 'ops') {
+    supplierState.dceOpsPhone = '';
+    supplierState.dceOpsUserId = '';
+  } else {
+    supplierState.defaultSupplierName = '';
+    supplierState.defaultSupplierPhone = '';
+    supplierState.defaultSupplierUserId = '';
+  }
+
+  return res.json({ success: true, role, message: `Đã gỡ vai trò ${role === 'ops' ? 'Ops' : 'Supplier'} và hủy liên kết Zalo của số này.` });
 });
 
 router.post('/api/ops/bind', async (req: Request, res: Response) => {

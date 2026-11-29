@@ -4,9 +4,15 @@ import path from 'node:path';
 import { runtime } from './runtime';
 dotenv.config({ path: path.join(ROOT_DIR, '.env') });
 
-export const liveZalo = runtime.zalo.live;
+export let liveZalo = runtime.zalo.live;
 export const tokenMode = runtime.zalo.tokenMode;
-export const allowRefresh = liveZalo && tokenMode === 'local_owner' && runtime.zalo.refresh;
+export let allowRefresh = liveZalo && tokenMode === 'local_owner' && runtime.zalo.refresh;
+
+export function setZaloLive(enabled: boolean): void {
+  runtime.zalo.live = enabled;
+  liveZalo = enabled;
+  allowRefresh = enabled && tokenMode === 'local_owner' && runtime.zalo.refresh;
+}
 export const port = Number(process.env.PORT || 2700);
 export const host = (process.env.HOST || runtime.host || '0.0.0.0').trim();
 export const databaseEnabled = Boolean(process.env.DATABASE_URL?.trim());

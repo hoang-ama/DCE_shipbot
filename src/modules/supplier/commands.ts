@@ -8,11 +8,12 @@ import { applyOrderQuote, parseVietnameseMoney } from '../pricing/quotes';
 import { formatVnd } from '../pricing/engine';
 
 export async function handleSupplierCommand(userId: string, trimmed: string): Promise<boolean> {
-      const isOpsCommand =
+      const isOpsCommand = Boolean(supplierState.dceOpsPhone) && (
         /^(?:#ops|ops|#dceops|dce\s*ops)(?:\s+(0\d{9,10}|\+?84\d{9,10}))?$/i.test(trimmed) ||
         trimmed.toLowerCase() === '#ops' ||
         trimmed.toLowerCase() === 'ops' ||
-        (supplierState.dceOpsPhone && trimmed.includes(supplierState.dceOpsPhone));
+        trimmed.includes(supplierState.dceOpsPhone)
+      );
 
       if (isOpsCommand && supplierEnabled) {
         supplierState.dceOpsUserId = userId;
@@ -40,10 +41,11 @@ export async function handleSupplierCommand(userId: string, trimmed: string): Pr
         return true;
       }
 
-      const isSupplierCommand =
+      const isSupplierCommand = Boolean(supplierState.defaultSupplierPhone) && (
         /^(?:#supplier|supplier|#ncc)(?:\s+(0\d{9,10}|\+?84\d{9,10}))?$/i.test(trimmed) ||
         trimmed.toLowerCase() === '#supplier' ||
-        (supplierState.defaultSupplierPhone && trimmed.includes(supplierState.defaultSupplierPhone));
+        trimmed.includes(supplierState.defaultSupplierPhone)
+      );
 
       if (isSupplierCommand && supplierEnabled) {
         supplierState.defaultSupplierUserId = userId;

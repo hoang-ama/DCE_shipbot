@@ -4,8 +4,30 @@ import { Router } from 'express';
 import { ROOT_DIR as __dirname } from '../config/paths';
 import { adminPasscode } from '../config/env';
 import { constantTimeEquals, isAdminAuthorized } from './access-guard';
+import { getQwenRoutingStatus, setQwenTarget, type QwenTarget } from '../chatbot/services/qwen-routing';
 
 export const router = Router();
+
+router.get('/api/config/qwen-route', async (req: Request, res: Response) => {
+  if (!isAdminAuthorized(req)) return res.status(401).json({ error: 'ADMIN_AUTH_REQUIRED' });
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json(await getQwenRoutingStatus());
+});
+
+router.post('/api/config/qwen-route', async (req: Request, res: Response) => {
+  if (!isAdminAuthorized(req)) return res.status(401).json({ error: 'ADMIN_AUTH_REQUIRED' });
+  const target = req.body?.target;
+  if (target !== 'vps' && target !== 'local') return res.status(400).json({ error: 'QWEN_TARGET_INVALID' });
+  setQwenTarget(target as QwenTarget);
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json(await getQwenRoutingStatus());
+});
+
+router.post('/api/config/qwen-route/check', async (req: Request, res: Response) => {
+  if (!isAdminAuthorized(req)) return res.status(401).json({ error: 'ADMIN_AUTH_REQUIRED' });
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json(await getQwenRoutingStatus());
+});
 
 router.get('/api/health', (_req: Request, res: Response) => {
   res.json({

@@ -43,7 +43,12 @@ services:
       ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}
       ZALO_OA_ACCESS_TOKEN: ${ZALO_OA_ACCESS_TOKEN:-}
       ZALO_REFRESH_TOKEN: ${ZALO_REFRESH_TOKEN:-}
-      QWEN_LOCAL_URL: http://qwen:8765
+      # QWEN_LOCAL_URL remains as a compatibility alias for older app builds.
+      QWEN_LOCAL_URL: ${QWEN_LOCAL_URL:-http://qwen:8765}
+      QWEN_VPS_URL: ${QWEN_VPS_URL:-http://qwen:8765}
+      QWEN_VPS_TOKEN: ${QWEN_VPS_TOKEN:-}
+      QWEN_DESKTOP_URL: ${QWEN_DESKTOP_URL:-}
+      QWEN_DESKTOP_TOKEN: ${QWEN_DESKTOP_TOKEN:-}
 
   qwen:
     build:
@@ -55,6 +60,7 @@ services:
       QWEN_MODEL_ID: ${QWEN_MODEL_ID:-Qwen/Qwen3-0.6B}
       QWEN_HOST: 0.0.0.0
       QWEN_PORT: 8765
+      QWEN_API_TOKEN: ${QWEN_VPS_TOKEN:-}
       HF_HOME: /data/huggingface
     volumes:
       - qwen_cache:/data/huggingface

@@ -1,9 +1,11 @@
 from __future__ import annotations
 import json
+import hmac
 import os
 import select
 import socket
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, Thread
 
@@ -17,6 +19,45 @@ _model = None
 _torch = None
 _warmup_status = "pending"
 _warmup_error = None
+_job_lock = Lock()
+_jobs = {}
+_job_keys = {}
+_job_ttl_seconds = 600
+
+def _authorized(handler) -> bool:
+    expected = os.environ.get("QWEN_API_TOKEN", "")
+    if not expected:
+        return True
+    supplied = handler.headers.get("Authorization", "")
+    return supplied.startswith("Bearer ") and hmac.compare_digest(supplied[7:], expected)
+
+def _prune_jobs():
+    cutoff = time.time() - _job_ttl_seconds
+    with _job_lock:
+        expired = [job_id for job_id, job in _jobs.items() if job.get("created_at", 0) < cutoff and job.get("status") != "running"]
+        for job_id in expired:
+            job = _jobs.pop(job_id, {})
+            if job.get("job_key"):
+                _job_keys.pop(job["job_key"], None)
+
+def _run_job(job_id, payload):
+    try:
+        answer, elapsed_ms = generate(
+            str(payload.get("system", "")),
+            payload.get("input", {}),
+            int(payload.get("max_new_tokens", 512)),
+        )
+        with _job_lock:
+            job = _jobs.get(job_id)
+            if job:
+                job.update(status="done", text=answer, elapsed_ms=elapsed_ms, model=MODEL_ID)
+        print(f"[Qwen worker] Job {job_id} inference finished in {elapsed_ms} ms.")
+    except Exception as exc:
+        with _job_lock:
+            job = _jobs.get(job_id)
+            if job:
+                job.update(status="error", error=f"{type(exc).__name__}: {exc}")
+        print(f"[Qwen worker] Job {job_id} failed: {type(exc).__name__}: {exc}")
 
 def load_model():
     global _tokenizer, _model, _torch
@@ -132,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
             print("[Qwen worker] Client disconnected before the response was sent.")
             return False
         return True
+    def _read_json(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
     def do_GET(self):
         if self.path == "/health":
             return self._send(200, {
@@ -142,12 +185,37 @@ class Handler(BaseHTTPRequestHandler):
                 "model": MODEL_ID,
                 "loaded": _model is not None,
             })
+        if not _authorized(self):
+            return self._send(401, {"error": "unauthorized"})
+        if self.path.startswith("/jobs/"):
+            job_id = self.path.removeprefix("/jobs/").split("?", 1)[0]
+            with _job_lock:
+                job = _jobs.get(job_id)
+                if not job:
+                    return self._send(404, {"error": "job_not_found"})
+                result = {key: value for key, value in job.items() if key not in ("created_at", "job_key")}
+            return self._send(200, result)
         return self._send(404, {"error": "not_found"})
     def do_POST(self):
-        if self.path != "/generate":
+        if self.path not in ("/generate", "/jobs"):
             return self._send(404, {"error": "not_found"})
+        if not _authorized(self):
+            return self._send(401, {"error": "unauthorized"})
         try:
-            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            payload = self._read_json()
+            if self.path == "/jobs":
+                _prune_jobs()
+                job_key = self.headers.get("X-Qwen-Job-Key", "").strip()
+                with _job_lock:
+                    existing_id = _job_keys.get(job_key) if job_key else None
+                    if existing_id and existing_id in _jobs:
+                        return self._send(202, {"job_id": existing_id, "status": _jobs[existing_id]["status"]})
+                    job_id = str(uuid.uuid4())
+                    _jobs[job_id] = {"job_id": job_id, "job_key": job_key or None, "status": "running", "created_at": time.time()}
+                    if job_key:
+                        _job_keys[job_key] = job_id
+                Thread(target=_run_job, args=(job_id, payload), name=f"qwen-job-{job_id[:8]}", daemon=True).start()
+                return self._send(202, {"job_id": job_id, "status": "running"})
             answer, elapsed_ms = generate(
                 str(payload.get("system", "")),
                 payload.get("input", {}),

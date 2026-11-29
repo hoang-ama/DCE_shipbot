@@ -22,6 +22,7 @@ import { ZaloStatusModal } from './components/ZaloStatusModal';
 import { CrmModal } from './components/CrmModal';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { DispatchMonitorModal } from './components/DispatchMonitorModal';
+import { QwenRouteModal, type QwenRouteState, type QwenTarget } from './components/QwenRouteModal';
 import { installAdminFetchInterceptor } from './utils/auth';
 import { resolveAddressForDraft } from '../chatbot/validation/field-check';
 import { AITrace, ChatMessage, ShippingInfo, OrderRecord, RoutingConfig } from '../shared/types';
@@ -124,6 +125,9 @@ export default function App() {
   const [isDispatchOpen, setIsDispatchOpen] = useState<boolean>(false);
   const [isAuthOpen, setIsAuthOpen] = useState<boolean>(false);
   const [isAuthRequired, setIsAuthRequired] = useState<boolean>(false);
+  const [isQwenRouteOpen, setIsQwenRouteOpen] = useState(false);
+  const [qwenRouteState, setQwenRouteState] = useState<QwenRouteState | null>(null);
+  const [isQwenRouteBusy, setIsQwenRouteBusy] = useState(false);
   const [routingConfig, setRoutingConfig] = useState<RoutingConfig>({
     opsPhone: DCE_OPS_PHONE,
     supplierName: DEFAULT_SUPPLIER_NAME,
@@ -151,7 +155,36 @@ export default function App() {
     },
   ]);
 
+  const refreshQwenRoute = async () => {
+    setIsQwenRouteBusy(true);
+    try {
+      const response = await fetch('/api/config/qwen-route/check', { method: 'POST', cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      setQwenRouteState(await response.json());
+    } catch (error) {
+      console.warn('Could not check Qwen endpoints:', error);
+    } finally {
+      setIsQwenRouteBusy(false);
+    }
+  };
+
+  const selectQwenTarget = async (target: QwenTarget) => {
+    setIsQwenRouteBusy(true);
+    try {
+      const response = await fetch('/api/config/qwen-route', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target }), cache: 'no-store',
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      setQwenRouteState(await response.json());
+    } catch (error) {
+      console.error('Could not change Qwen target:', error);
+    } finally {
+      setIsQwenRouteBusy(false);
+    }
+  };
+
   const loadProtectedBootstrapData = () => {
+    void refreshQwenRoute();
     fetch('/api/zalo/status')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -214,6 +247,12 @@ export default function App() {
         loadProtectedBootstrapData();
       });
   }, []);
+
+  useEffect(() => {
+    if (!isQwenRouteOpen) return;
+    const interval = window.setInterval(() => { void refreshQwenRoute(); }, 15_000);
+    return () => window.clearInterval(interval);
+  }, [isQwenRouteOpen]);
 
   // Save orders to localStorage on change
   useEffect(() => {
@@ -573,6 +612,7 @@ export default function App() {
         onOpenDispatch={() => setIsDispatchOpen(true)}
         isAuthRequired={isAuthRequired}
         onOpenAdminLogin={() => setIsAuthOpen(true)}
+        onOpenQwenRouter={() => { setIsQwenRouteOpen(true); void refreshQwenRoute(); }}
       />
 
       {/* Main App Workspace */}
@@ -686,6 +726,15 @@ export default function App() {
           setIsAuthOpen(false);
           loadProtectedBootstrapData();
         }}
+      />
+
+      <QwenRouteModal
+        open={isQwenRouteOpen}
+        state={qwenRouteState}
+        busy={isQwenRouteBusy}
+        onSelect={selectQwenTarget}
+        onRefresh={refreshQwenRoute}
+        onClose={() => setIsQwenRouteOpen(false)}
       />
     </div>
   );

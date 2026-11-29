@@ -1,4 +1,4 @@
-import { liveZalo, tokenMode } from "../../config/env";
+import { allowRefresh, liveZalo, setZaloLive, tokenMode } from "../../config/env";
 import express, { Request, Response } from 'express';
 import crypto from 'crypto';
 import { Router } from 'express';
@@ -6,7 +6,7 @@ import { generateShipmentTextSummary } from '../booking/format';
 import { sendZaloOAReply } from './sender';
 import { recordCrmInteraction } from '../customer/service';
 import { tokenState } from './state';
-import { refreshZaloAccessToken, saveTokenCache } from './token-manager';
+import { refreshZaloAccessToken, saveTokenCache, startTokenRefreshJob } from './token-manager';
 import { logZaloEvent, zaloLogHistory } from './events';
 import { databaseState } from '../../database/connection';
 import { supplierState } from '../supplier/state';
@@ -228,6 +228,7 @@ router.get('/api/zalo/status', async (req: Request, res: Response) => {
       hasAppSecret: hasSecret,
       hasAccessToken: Boolean(token),
       hasRefreshToken: Boolean(refreshToken),
+      liveEnabled: liveZalo,
       accessTokenMasked: token ? `${token.slice(0, 6)}...${token.slice(-4)}` : null,
       refreshTokenMasked: refreshToken ? `${refreshToken.slice(0, 6)}...${refreshToken.slice(-4)}` : null,
     },
@@ -253,6 +254,30 @@ router.get('/api/zalo/status', async (req: Request, res: Response) => {
     },
     logs: zaloLogHistory.slice(0, 20),
   });
+});
+
+router.post('/api/zalo/live', async (req: Request, res: Response) => {
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== 'boolean') {
+    return res.status(400).json({ error: 'enabled must be a boolean' });
+  }
+  if (!databaseState.dbPool) {
+    return res.status(503).json({ error: 'PostgreSQL is required to persist the Zalo live setting' });
+  }
+  try {
+    await databaseState.dbPool.query(
+      `INSERT INTO bot_settings (key, value, updated_at) VALUES ('zalo_live', $1, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [String(enabled)]
+    );
+    setZaloLive(enabled);
+    if (allowRefresh) startTokenRefreshJob();
+    console.log(`[Config] Zalo live changed to ${enabled} from Web UI.`);
+    return res.json({ success: true, liveEnabled: liveZalo });
+  } catch (error: any) {
+    console.error('[Config] Failed to update Zalo live setting:', error?.message || error);
+    return res.status(500).json({ error: 'Could not save Zalo live setting' });
+  }
 });
 
 router.post('/api/zalo/update-token', async (req: Request, res: Response) => {

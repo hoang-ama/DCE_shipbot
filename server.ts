@@ -71,11 +71,7 @@ type ChatJob = {
 const chatJobs = new Map<string, ChatJob>();
 const chatRequestJobs = new Map<string, string>();
 
-/**
- * Zalo acknowledges webhooks immediately, then keeps processing on the server.
- * If Qwen is temporarily unavailable, retry the pipeline for up to three minutes
- * before sending the final fallback to the customer.
- */
+/** Zalo acknowledges webhooks immediately; the pipeline itself falls back from Qwen to Gemini. */
 async function processZaloChatWithQwenWait(
   requestId: string,
   rawMessage: string,
@@ -85,57 +81,9 @@ async function processZaloChatWithQwenWait(
 ) {
   const started = Date.now();
   const deadlineAt = started + CHAT_JOB_TIMEOUT_MS;
-  const retrySteps: any[] = [];
-  let attempt = 0;
-  let lastResult: any;
-
-  while (Date.now() < deadlineAt) {
-    attempt += 1;
-    lastResult = await processChatPipeline(rawMessage, history, currentInfo, { debug, channel: 'zalo', qwenDeadlineAt: deadlineAt });
-    const qwenError = lastResult.aiTrace?.steps?.some(
-      (step: any) => /qwen/iu.test(String(step.node || '')) && step.status === 'error',
-    );
-
-    if (!qwenError) {
-      if (attempt > 1 && lastResult.aiTrace) {
-        lastResult.aiTrace.steps = [...retrySteps, ...lastResult.aiTrace.steps];
-        lastResult.aiTrace.elapsedMs = Date.now() - started;
-      }
-      console.info(`[Zalo AI] request_id=${requestId} completed attempts=${attempt} elapsed_ms=${Date.now() - started}`);
-      return lastResult;
-    }
-
-    retrySteps.push({
-      node: 'zalo_qwen_wait',
-      status: 'info',
-      reason: 'QWEN_ATTEMPT_FAILED_RETRYING',
-      detail: { attempt, elapsedMs: Date.now() - started },
-    });
-    const remaining = deadlineAt - Date.now();
-    console.warn(`[Zalo AI] request_id=${requestId} Qwen attempt failed; retrying`, { attempt, remaining_ms: remaining });
-    if (remaining <= 250) break;
-    const retryDelay = Math.min(5000, 500 * (2 ** Math.min(attempt - 1, 4)), remaining);
-    await new Promise((resolve) => setTimeout(resolve, retryDelay));
-  }
-
-  if (lastResult) {
-    const elapsedMs = Date.now() - started;
-    lastResult.aiTrace = {
-      ...(lastResult.aiTrace || {}),
-      source: 'error',
-      reason: 'QWEN_WAIT_TIMEOUT',
-      elapsedMs,
-      steps: [
-        ...retrySteps,
-        ...(lastResult.aiTrace?.steps || []),
-        { node: 'zalo_qwen_wait', status: 'error', reason: 'THREE_MINUTE_DEADLINE', detail: { requestId, attempt, timeoutMs: CHAT_JOB_TIMEOUT_MS } },
-      ],
-    };
-    console.error(`[Zalo AI] request_id=${requestId} Qwen wait timed out`, { attempt, elapsed_ms: elapsedMs });
-    return lastResult;
-  }
-
-  throw new Error(`ZALO_CHAT_PIPELINE_FAILED:${requestId}`);
+  const result = await processChatPipeline(rawMessage, history, currentInfo, { debug, channel: 'zalo', qwenDeadlineAt: deadlineAt });
+  console.info(`[Zalo AI] request_id=${requestId} completed elapsed_ms=${Date.now() - started}`);
+  return result;
 }
 
 function pruneChatJobs() {
@@ -156,29 +104,17 @@ function startChatJob(job: ChatJob, rawMessage: string, history: any[], currentI
   timer.unref?.();
 
   void (async () => {
-    let attempt = 0;
-    while (job.status === 'running') {
-      attempt += 1;
-      const result = await processChatPipeline(rawMessage, history, currentInfo, {
-        debug,
-        qwenDeadlineAt: started + CHAT_JOB_TIMEOUT_MS,
-      });
-      if (job.status !== 'running') return;
-      const qwenFailed = result.aiTrace?.steps?.some((step: any) => /qwen/iu.test(String(step.node || '')) && step.status === 'error');
-      if (qwenFailed) {
-        console.warn(`[CHAT JOB] id=${job.id} Qwen attempt failed; keeping result private and retrying`, { attempt, elapsed_ms: Date.now() - started });
-        if (Date.now() - started + 250 >= CHAT_JOB_TIMEOUT_MS) return;
-        await new Promise(resolve => setTimeout(resolve, 250));
-        continue;
-      }
-      const pricing = result.shippingInfo.subVertical === 'express'
-        ? calculateDCExpressPriceFromShippingInfo(result.shippingInfo, pricingState.activeStandardRoutes)
-        : null;
-      job.result = { ...result, pricing };
-      job.status = 'done';
-      console.info(`[CHAT JOB] id=${job.id} completed attempts=${attempt} elapsed_ms=${Date.now() - started}`);
-      return;
-    }
+    const result = await processChatPipeline(rawMessage, history, currentInfo, {
+      debug,
+      qwenDeadlineAt: started + CHAT_JOB_TIMEOUT_MS,
+    });
+    if (job.status !== 'running') return;
+    const pricing = result.shippingInfo.subVertical === 'express'
+      ? calculateDCExpressPriceFromShippingInfo(result.shippingInfo, pricingState.activeStandardRoutes)
+      : null;
+    job.result = { ...result, pricing };
+    job.status = 'done';
+    console.info(`[CHAT JOB] id=${job.id} completed elapsed_ms=${Date.now() - started}`);
   })()
     .catch((error) => {
       if (job.status !== 'running') return;

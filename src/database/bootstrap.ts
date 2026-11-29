@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT_DIR } from '../config/paths';
-import { liveZalo, tokenMode } from "../config/env";
+import { liveZalo, setZaloLive, tokenMode } from "../config/env";
 import {
   calculateDCExpressPriceFromShippingInfo,
   DEFAULT_STANDARD_ROUTES,
@@ -23,6 +23,19 @@ export async function initDatabaseAndRestore() {
   try {
     await databaseState.dbPool.query(fs.readFileSync(path.join(ROOT_DIR, 'src/database/migrations/001_express.sql'), 'utf8'));
     console.log('[Database] PostgreSQL tables (auth, sessions, CRM, shipping_orders) initialized successfully.');
+
+    // Restore the operator-controlled Zalo live flag before loading tokens.
+    const liveSetting = await databaseState.dbPool.query(`SELECT value FROM bot_settings WHERE key = 'zalo_live' LIMIT 1`);
+    if (liveSetting.rows.length > 0) {
+      const persistedLive = liveSetting.rows[0].value === 'true';
+      setZaloLive(persistedLive);
+      console.log(`[Config] Restored Zalo live=${persistedLive} from PostgreSQL.`);
+    } else {
+      await databaseState.dbPool.query(
+        `INSERT INTO bot_settings (key, value, updated_at) VALUES ('zalo_live', $1, NOW()) ON CONFLICT (key) DO NOTHING`,
+        [String(liveZalo)]
+      );
+    }
 
     // 1. Restore tokens from PostgreSQL
     if (liveZalo && tokenMode === "local_owner") {
@@ -147,14 +160,14 @@ export async function initDatabaseAndRestore() {
       const settingsRes = await databaseState.dbPool.query(`SELECT key, value FROM bot_settings WHERE key IN ('dce_ops_phone', 'dce_ops_user_id', 'default_supplier_name', 'default_supplier_phone', 'default_supplier_user_id', 'payment_bank_id', 'payment_account_no', 'payment_account_name', 'zalo_zns_template_id')`);
       const settingsMap = new Map<string, string>();
       for (const row of settingsRes.rows) {
-        if (row.value) settingsMap.set(row.key, row.value);
+        settingsMap.set(row.key, row.value ?? '');
       }
 
-      if (settingsMap.get('dce_ops_phone')) supplierState.dceOpsPhone = settingsMap.get('dce_ops_phone')!;
-      if (settingsMap.get('dce_ops_user_id')) supplierState.dceOpsUserId = settingsMap.get('dce_ops_user_id')!;
-      if (settingsMap.get('default_supplier_name')) supplierState.defaultSupplierName = settingsMap.get('default_supplier_name')!;
-      if (settingsMap.get('default_supplier_phone')) supplierState.defaultSupplierPhone = settingsMap.get('default_supplier_phone')!;
-      if (settingsMap.get('default_supplier_user_id')) supplierState.defaultSupplierUserId = settingsMap.get('default_supplier_user_id')!;
+      if (settingsMap.has('dce_ops_phone')) supplierState.dceOpsPhone = settingsMap.get('dce_ops_phone') || '';
+      if (settingsMap.has('dce_ops_user_id')) supplierState.dceOpsUserId = settingsMap.get('dce_ops_user_id') || '';
+      if (settingsMap.has('default_supplier_name')) supplierState.defaultSupplierName = settingsMap.get('default_supplier_name') || '';
+      if (settingsMap.has('default_supplier_phone')) supplierState.defaultSupplierPhone = settingsMap.get('default_supplier_phone') || '';
+      if (settingsMap.has('default_supplier_user_id')) supplierState.defaultSupplierUserId = settingsMap.get('default_supplier_user_id') || '';
       if (settingsMap.get('payment_bank_id')) paymentState.paymentBankId = settingsMap.get('payment_bank_id')!;
       if (settingsMap.get('payment_account_no')) paymentState.paymentAccountNo = settingsMap.get('payment_account_no')!;
       if (settingsMap.get('payment_account_name')) paymentState.paymentAccountName = settingsMap.get('payment_account_name')!;

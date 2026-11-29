@@ -38,6 +38,7 @@ export async function saveTokenCache(accessToken: string, refreshToken?: string)
 }
 
 let refreshInFlight: Promise<string | null> | undefined;
+let refreshTimer: ReturnType<typeof setInterval> | undefined;
 export async function refreshZaloAccessToken(): Promise<string | null> {
   if (!allowRefresh) return null;
   if (!refreshInFlight) refreshInFlight = performRefresh().finally(() => { refreshInFlight = undefined; });
@@ -100,8 +101,8 @@ async function performRefresh(): Promise<string | null> {
 }
 
 export function startTokenRefreshJob() {
-  if (!allowRefresh) return;
-setInterval(async () => {
+  if (!allowRefresh || refreshTimer) return;
+refreshTimer = setInterval(async () => {
   const token = tokenState.currentZaloAccessToken || process.env.ZALO_OA_ACCESS_TOKEN || '';
   const refreshToken = tokenState.currentZaloRefreshToken || process.env.ZALO_REFRESH_TOKEN || '';
   if (!token || !refreshToken) return;

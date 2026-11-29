@@ -59,7 +59,7 @@ export function applyExpressChanges(current:any,message:string,value:any){
  }
  return {info,accepted,rejected,changedSides};
 }
-export async function expressStep(message:string,history:any[],current:any,call:ModelCall,trace:(s:AITraceStep)=>void,qwenTimeoutMs=180_000){
+export async function expressStep(message:string,history:any[],current:any,call:ModelCall,trace:(s:AITraceStep)=>void,qwenTimeoutMs=20_000){
  const before=baseInfo(current);const original=structuredClone(before);
  if(before.isConfirmed){trace({node:'rule',status:'ok',reason:'CONFIRMED_ORDER_SUPPORT'});return {reply:SUPPORT_MESSAGE,shippingInfo:original,quickReplies:[],source:'rule' as const};}
  const enrich=async(info:any)=>{for(const side of ['sender','receiver'] as const){const raw=info[side].rawAddress||info[side].address;const old=original[side].rawAddress||original[side].address;if(raw&&norm(raw)!==norm(old)){if(/^https?:/iu.test(raw)&&info[side].hasWardCommune&&info[side].resolvedAddress){trace({node:'address_enrichment',status:'ok',reason:'DCE_MAP_RESOLVED',detail:{input:raw,output:info[side].address}});}else Object.assign(info[side],await normalizeAddress(raw,call,trace,side));}}return info;};
@@ -93,8 +93,6 @@ export async function expressStep(message:string,history:any[],current:any,call:
     baseline=p.updatedInfo;
    }
   }catch(error){qwenFailed=true;trace({node:'express_qwen_extract',status:'error',reason:'QWEN_EXTRACTION_FAILED',detail:errorDetail(error)});}
-  if(qwenFailed)return {reply:SUPPORT_MESSAGE,shippingInfo:baseline,quickReplies:[],source:'rule_fallback' as const};
-
   const start=Date.now();const g=await call(SYSTEM,{message,history:recentHistory(history,message),currentInfo:baseline,ruleEvidence:r.checked.accepted},schema);trace({node:'gemini',status:'ok',reason:'GEMINI_JSON_RECEIVED',elapsedMs:Date.now()-start,detail:g.detail});
   const applied=applyExpressChanges(baseline,message,g.value);trace({node:'validate',status:Object.keys(applied.rejected).length?'info':'ok',reason:'FIELD_CHECK',detail:{accepted:applied.accepted,rejected:applied.rejected}});
   const info=await enrich(applied.info);const p=planReply(info,history,message,false);const rejected=Object.keys(applied.rejected).length>0;const changed=Object.keys(applied.accepted).length>0;
@@ -108,5 +106,14 @@ export async function expressStep(message:string,history:any[],current:any,call:
   // Protect transactional claims; no model may claim a price or actual booking.
   if(/(?:\d[\d., ]*\s*(?:đồng|vnđ|vnd|₫)|đã\s+(?:đặt xe|lên đơn|thanh toán|điều xe|chuyển cho nhân viên))/iu.test(reply))reply=SUPPORT_MESSAGE;
   const out={...p.updatedInfo,nextQuestion:reply,isComplete:!rejected&&p.updatedInfo.isComplete,isConfirmed:false};return {reply,shippingInfo:out,quickReplies:[],source:'gemini' as const};
- }catch(e){trace({node:'gemini',status:'error',reason:e instanceof ChainError?e.code:'PROCESSING_ERROR',detail:e instanceof ChainError?e.detail:errorDetail(e)});return {reply:SUPPORT_MESSAGE,shippingInfo:baseline,quickReplies:[],source:'rule_fallback' as const};}
+ }catch(e){
+  trace({node:'gemini',status:'error',reason:e instanceof ChainError?e.code:'PROCESSING_ERROR',detail:e instanceof ChainError?e.detail:errorDetail(e)});
+  // If both model paths fail, continue from the last verified draft using Express rules.
+  // planReply only asks for missing information; it does not invent a price or claim a booking.
+  const fallback=planReply(baseline,history,message,false);
+  const reply=String(fallback.reply||SUPPORT_MESSAGE).trim()||SUPPORT_MESSAGE;
+  const needsStaff=reply===SUPPORT_MESSAGE||fallback.nextAction==='CLARIFY';
+  trace({node:'express_rule_after_ai_failure',status:'ok',reason:'QWEN_AND_GEMINI_UNAVAILABLE',detail:{output:reply,nextAction:fallback.nextAction,needsStaff}});
+  return {reply,shippingInfo:{...fallback.updatedInfo,needsStaff,nextAction:needsStaff?'NEEDS_STAFF':fallback.nextAction,nextQuestion:reply,isComplete:false},quickReplies:[],source:'rule_fallback' as const};
+ }
 }
