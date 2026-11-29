@@ -85,9 +85,12 @@ jobs:
             fi
             # Qwen is built on the VPS from the checked-out source; its model cache
             # stays in the qwen_cache volume and is not part of the image build.
-            # Use the VPS host network for build-time apt/pip downloads; Docker
-            # bridge egress DNS/NAT is not reliable on this server.
-            $COMPOSE build --network host qwen
+            # This VPS has an older Compose version that lacks `build --network`.
+            # Build only Qwen directly with Docker's host-network option so apt/pip
+            # use the VPS network; Compose then starts the already-built image.
+            DOCKER_BUILDKIT=0 docker build --network host \
+              --tag dce_shipbot-qwen \
+              ./chatbot/passenger-transport/llm
             $COMPOSE up -d qwen
             QWEN_STATUS=""
             for attempt in $(seq 1 300); do
