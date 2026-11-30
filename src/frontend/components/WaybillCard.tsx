@@ -59,6 +59,7 @@ interface WaybillCardProps {
   shippingInfo: ShippingInfo;
   onUpdateInfo: (updated: ShippingInfo) => void;
   onConfirmOrder: () => void;
+  onSimulateQuote: (quoteAmountVnd: number) => void;
   trackingCode: string;
   routingConfig?: RoutingConfig;
 }
@@ -67,6 +68,7 @@ export const WaybillCard: React.FC<WaybillCardProps> = ({
   shippingInfo,
   onUpdateInfo,
   onConfirmOrder,
+  onSimulateQuote,
   trackingCode,
   routingConfig,
 }) => {
@@ -84,6 +86,7 @@ export const WaybillCard: React.FC<WaybillCardProps> = ({
     () => calculateDCExpressPriceFromShippingInfo(shippingInfo),
     [shippingInfo]
   );
+  const simulatedQuoteVnd = pricingResult.recommendedServices[0]?.customerQuoteVnd || 150_000;
 
   // Sync state if external changes occur while not in edit mode
   React.useEffect(() => {
@@ -106,6 +109,8 @@ export const WaybillCard: React.FC<WaybillCardProps> = ({
     onUpdateInfo(editableInfo);
     setIsEditing(false);
   };
+
+  const handleSimulateQuote = () => onSimulateQuote(simulatedQuoteVnd);
 
   const handleCopySummary = () => {
     const text = generateShipmentTextSummary(shippingInfo, trackingCode);
@@ -921,6 +926,19 @@ export const WaybillCard: React.FC<WaybillCardProps> = ({
             </>
           )}
         </button>
+
+        {/* Simulation only: appends a customer-facing quote to this web chat. */}
+        <button
+          type="button"
+          onClick={handleSimulateQuote}
+          disabled={!shippingInfo.isComplete}
+          className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${shippingInfo.isComplete ? 'bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-300' : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'}`}
+          title="Chỉ giả lập Ops đã báo giá trong chat web; không gửi Zalo hoặc gọi API báo giá"
+        >
+          <Calculator className="w-4 h-4" />
+          <span>Giả lập Ops báo giá {formatVnd(simulatedQuoteVnd)}</span>
+        </button>
+        <p className="-mt-1 text-center text-[10px] text-violet-700">Chỉ hiện trong chat thử nghiệm, không gửi cho Ops hoặc khách Zalo.</p>
 
         {/* Copy Button */}
         <button

@@ -15,7 +15,7 @@ const fold=(s:string)=>s.toLocaleLowerCase('vi').normalize('NFD').replace(/[\u03
 const norm=(s:string)=>fold(s);
 const chooseGroup=(m:string):MainVertical|undefined=>{const t=norm(m);if(/^(?:1|chuyen nguoi|cho nguoi|dat xe|thue xe|di xe)$/u.test(t)||/\b(?:chuyen nguoi|cho nguoi|dat xe theo chuyen|thue xe theo lich trinh)\b/u.test(t))return 'chuyen_nguoi';if(/^(?:2|chuyen hang|gui hang|van chuyen hang|cho hang)$/u.test(t)||/\b(?:chuyen hang|gui hang|van chuyen hang|cho hang)\b/u.test(t))return 'chuyen_hang';if(/^(?:3|du lich|tour|khach san)$/u.test(t)||/\b(?:du lich|tour|khach san)\b/u.test(t))return 'du_lich';return undefined;};
 const chooseSub=(m:string,g:MainVertical):SubVertical|undefined=>{const t=norm(m);const n=Number(t);if(Number.isInteger(n)&&n>=1&&n<=SUBS[g].length)return SUBS[g][n-1];if(g==='chuyen_nguoi'){if(/\b(?:ride|dat xe theo chuyen|xe theo chuyen|theo chuyen|mot chuyen|1 chuyen)\b/u.test(t))return 'ride';if(/\b(?:rental|thue xe|thue theo lich trinh|lich trinh|thue xe theo ngay)\b/u.test(t))return 'rent';}if(g==='chuyen_hang'){if(/\b(?:express|chuyen phat nhanh|gui hang nhanh|giao hang nhanh)\b/u.test(t))return 'express';if(/\b(?:truck|thue xe tai|xe tai|chuyen do|chuyen nha)\b/u.test(t))return 'truck';}if(g==='du_lich'&&/\b(?:tour|khach san|dat tour|dat khach san)\b/u.test(t))return 'tour';};
-async function classifySelectionWithQwen(message:string,group?:MainVertical,history:any[]=[],timeoutMs=90_000):Promise<{group?:MainVertical;service?:SubVertical;model?:string;elapsedMs?:number}> {
+async function classifySelectionWithQwen(message:string,group?:MainVertical,history:any[]=[],timeoutMs=60_000):Promise<{group?:MainVertical;service?:SubVertical;model?:string;elapsedMs?:number}> {
  const system='Phân loại một câu trả lời cho menu dịch vụ Đi Chung. Nếu đang hỏi nhóm: mainVertical là chuyen_nguoi, chuyen_hang, du_lich. Nếu đã có nhóm, chỉ chọn subVertical thuộc nhóm: chuyen_nguoi => ride/rent; chuyen_hang => express/truck; du_lich => tour. Nếu câu không chọn rõ, trả unknown. Chỉ trả JSON {"mainVertical":"...","subVertical":"..."}; không trả lời người dùng.';
  const result=await callPassengerQwen(system,{message,selectedGroup:group||'unknown',recentHistory:history.slice(-2).map(x=>({role:x.role||x.sender,content:x.content||x.text||''}))},100,timeoutMs);
  const value=parsePassengerQwenJson(result.text);
@@ -51,18 +51,37 @@ export async function routeConversation(message:string,history:any[]=[],current:
  const cleanMenu=(g?:MainVertical)=>({...baseInfo({}),mainVertical:g,subVertical:undefined,completionRate:0,isComplete:false,isConfirmed:false,missingFields:[],missingKeys:[],nextAction:g?'SELECT_SERVICE':'SELECT_GROUP',nextQuestion:g?subMenu(g):GROUP_MENU});
  const supportMenu=()=>({...cleanMenu(),needsStaff:true,nextAction:'NEEDS_STAFF'});
  const selectMenu=(g?:MainVertical)=>done(g?subMenu(g):GROUP_MENU,cleanMenu(g),[]);
- if(/^(?:đổi dịch vụ|chọn lại dịch vụ|menu|tạo đơn mới|đơn mới|reset)$/iu.test(message)){
+ const isResetCommand=/^(?:đổi dịch vụ|chọn lại dịch vụ|menu|tạo đơn mới|đơn mới|reset)$/iu.test(message);
+ const isMenuGreeting=/^(?:chao(?: ban| em| anh| chi)?|xin chao|hi|hello|alo)$/u.test(norm(message));
+ const zaloExpressOnly=options.channel==='zalo';
+ if(isResetCommand&&!zaloExpressOnly){
    return selectMenu();
  }
  let group=groups.includes(current.mainVertical)?current.mainVertical as MainVertical:undefined;
  let service=group&&SUBS[group].includes(current.subVertical)?current.subVertical as SubVertical:undefined;
- const isMenuGreeting=/^(?:chao(?: ban| em| anh| chi)?|xin chao|hi|hello|alo)$/u.test(norm(message));
+ if(zaloExpressOnly){
+  // Live Zalo is intentionally Express-only; never reinterpret another service draft as a shipment.
+  const isExistingExpress=service==='express'||(!group&&!service&&legacyShipment(current));
+  if(isResetCommand||!isExistingExpress){
+   current={...baseInfo({}),mainVertical:'chuyen_hang',subVertical:'express'};
+   group='chuyen_hang';service='express';
+   Object.assign(current,evaluateCompleteness(current,true),{mainVertical:'chuyen_hang',subVertical:'express',nextQuestion:initialQuestion.express});
+   if(isResetCommand||isMenuGreeting){
+    const reply='Dạ, em hỗ trợ chuyển phát nhanh ạ. Anh/chị cho em xin địa chỉ hoặc điểm lấy hàng cụ thể nhé.';
+    trace({node:'service_router',status:'ok',reason:isResetCommand?'ZALO_EXPRESS_RESET':'ZALO_EXPRESS_DEFAULT',detail:{group,service}});
+    return done(reply,{...current,nextQuestion:reply},[],'rule',isResetCommand?'ZALO_EXPRESS_RESET':'ZALO_EXPRESS_DEFAULT');
+   }
+  }else{
+   group='chuyen_hang';service='express';
+   current={...current,mainVertical:group,subVertical:service};
+  }
+ }
  const isExplicitMenuChoice=Boolean(chooseGroup(message)||groups.some((candidate)=>chooseSub(message,candidate)));
  const hasPreviousBotReply=history.some((item)=>['model','assistant','bot'].includes(item?.role||item?.sender));
  // Resume a legacy Express draft only when the conversation already contains a bot turn.
  // A greeting, a menu answer, or a saved legacy payload by itself must not select Express.
  if(!group&&!service&&legacyShipment(current)&&hasPreviousBotReply&&!isMenuGreeting&&!isExplicitMenuChoice){group='chuyen_hang';service='express';}
- if(!service){
+ if(!service&&!zaloExpressOnly){
   let selectedGroup: MainVertical | undefined = group ? undefined : chooseGroup(message);
   let selectedSub=group?chooseSub(message,group):undefined;
   let source:AITraceSource='rule';
@@ -120,13 +139,14 @@ export async function routeConversation(message:string,history:any[]=[],current:
   const paused=done('',current,[],'rule','CUSTOMER_CONFIRMED_MANUAL');
   return {...paused,suppressed:true};
  }
- let result;
+ let result:any;
  const qwenTimeoutMs=Math.max(1,Math.min(chatbotAI.qwen.timeoutMs,(options.qwenDeadlineAt||Date.now()+chatbotAI.qwen.timeoutMs)-Date.now()));
- if(service==='express')result=await expressStep(message,history,current,call,trace,qwenTimeoutMs);
+ if(service==='express')result=await expressStep(message,history,current,call,trace,qwenTimeoutMs,!zaloExpressOnly);
  else if(service==='ride')result=await rideStep(message,history,current,call,trace,qwenTimeoutMs);
  else if(service==='rent')result=await rentStep(message,history,current,call,trace,qwenTimeoutMs);
  else if(service==='truck')result=await truckStep(message,history,current,call,trace,qwenTimeoutMs);
  else result=await tourStep(message,history,current,call,trace,qwenTimeoutMs);
  const source=steps.some(t=>t.node==='address_enrichment'&&t.reason==='DCE_GEMINI_INFERRED')?'gemini':result.source;
- return done(result.reply,{...result.shippingInfo,mainVertical:group,subVertical:service},result.quickReplies,source,'SERVICE_RESPONSE');
+ const response=done(result.reply,{...result.shippingInfo,mainVertical:group,subVertical:service},result.quickReplies,source,'SERVICE_RESPONSE');
+ return {...response,...(result.handoverToOps?{handoverToOps:true}:{}),...(result.suppressed?{suppressed:true}:{})};
 }

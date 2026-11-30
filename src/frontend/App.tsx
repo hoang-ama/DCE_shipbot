@@ -6,10 +6,11 @@ import { SUPPORT_MESSAGE } from '../shared/support-message';
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { Header } from './components/Header';
-import { ChatPanel } from './components/ChatPanel';
 import { ExperimentChatPanel, type ExperimentMode } from './components/experiment/ExperimentChatPanel';
+import { MainChatTestContextPanel } from './components/experiment/MainChatTestContextPanel';
+import { ZaloLiveChatPanel } from './components/ZaloLiveChatPanel';
 import { PassengerBookingPanel } from './components/experiment/PassengerBookingPanel';
 import { CargoBookingPanel } from './components/experiment/CargoBookingPanel';
 import { TourBookingPanel } from './components/experiment/TourBookingPanel';
@@ -37,6 +38,30 @@ import {
 
 const STORAGE_ORDERS_KEY = 'dev_bot_saved_orders_v1';
 const CHAT_JOB_TIMEOUT_MS = 180_000;
+const MAIN_ZALO_WELCOME = 'Dạ, em hỗ trợ chuyển phát nhanh ạ. Anh/chị cho em xin địa chỉ hoặc điểm lấy hàng cụ thể nhé.';
+const INITIAL_MAIN_ZALO_INFO: ShippingInfo = { ...INITIAL_SHIPPING_INFO, mainVertical: 'chuyen_hang', subVertical: 'express' };
+type WorkspaceId = 'zalo_live' | ExperimentMode;
+type ExperimentSessionSnapshot = {
+  messages: ChatMessage[];
+  id: string;
+  passengerDraft: { flow: 'ride' | 'rental' | null; fields: Record<string, unknown> };
+  shippingInfo: ShippingInfo;
+  opsActive: boolean;
+  opsWindowOpen: boolean;
+  opsName: string;
+  opsMessages: ChatMessage[];
+  passengerMatching: boolean;
+  matchedPartner: any;
+};
+
+const WORKSPACES: Array<{ id: WorkspaceId; label: string }> = [
+  { id: 'zalo_live', label: '1 · Chat chính · Zalo thật' },
+  { id: 'main_test', label: 'Chat chính thử nghiệm · Luồng Zalo' },
+  { id: 'default', label: '2 · Thử nghiệm mặc định · Multi-service' },
+  { id: 'passenger', label: '3 · Chuyển người' },
+  { id: 'cargo', label: '4 · Chuyển hàng' },
+  { id: 'tour', label: '5 · Tour' },
+];
 
 async function requestChatJob(payload: Record<string, unknown>, requestId: string) {
   const started = Date.now();
@@ -92,11 +117,11 @@ async function requestChatJob(payload: Record<string, unknown>, requestId: strin
 }
 
 export default function App() {
-  const [shippingInfo, setShippingInfo] = useState<ShippingInfo>(INITIAL_SHIPPING_INFO);
+  const [shippingInfo, setShippingInfo] = useState<ShippingInfo>(INITIAL_MAIN_ZALO_INFO);
   const [isExperimentMode, setIsExperimentMode] = useState(false);
   const [experimentMode, setExperimentMode] = useState<ExperimentMode>('default');
   const [experimentMessages, setExperimentMessages] = useState<ChatMessage[]>([{
-    id: 'experiment-welcome', sender: 'bot', text: 'Chào anh/chị, mình có thể hỗ trợ gì cho anh/chị hôm nay?',
+    id: 'experiment-welcome', sender: 'bot', text: GROUP_MENU,
     timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
   }]);
   const [isExperimentLoading, setIsExperimentLoading] = useState(false);
@@ -114,6 +139,7 @@ export default function App() {
   const [hasApiKey, setHasApiKey] = useState<boolean>(true);
   const conversationVersion = useRef(0);
   const requestSequence = useRef(0);
+  const experimentSessions = useRef<Partial<Record<ExperimentMode, ExperimentSessionSnapshot>>>({});
 
   // Modals state
   const [isSamplesOpen, setIsSamplesOpen] = useState<boolean>(false);
@@ -149,7 +175,7 @@ export default function App() {
     {
       id: 'msg-welcome-1',
       sender: 'bot',
-      text: GROUP_MENU,
+      text: MAIN_ZALO_WELCOME,
       quickReplies: [],
       timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
     },
@@ -295,6 +321,7 @@ export default function App() {
           message: userText,
           history: historyPayload,
           currentInfo: shippingInfo,
+          channel: 'zalo',
         }, userMsg.id);
       if (version !== conversationVersion.current) return;
 
@@ -328,7 +355,7 @@ export default function App() {
         },
         sender: 'bot',
         text: (error as any)?.code === 'CHAT_JOB_TIMEOUT'
-          ? 'Qwen chưa trả kết quả trong 3 phút. Lượt này chưa có câu trả lời; hãy kiểm tra trạng thái tác vụ trước khi gửi lại.'
+          ? 'Hệ thống chưa xử lý xong trong 3 phút. Lượt này chưa có câu trả lời; vui lòng kiểm tra trạng thái tác vụ trước khi gửi lại.'
           : SUPPORT_MESSAGE,
         timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
         quickReplies: [],
@@ -337,6 +364,39 @@ export default function App() {
     } finally {
       if (version === conversationVersion.current) setIsLoading(false);
     }
+  };
+
+  const handleSimulateQuote = (quoteAmountVnd: number) => {
+    if (!shippingInfo.isComplete) return;
+    const quoteText = `Dạ, bên em xin gửi báo giá cước vận chuyển cho đơn hàng của anh/chị là ${quoteAmountVnd.toLocaleString('vi-VN')}đ ạ. Anh/chị xem mức giá này có phù hợp không để em hỗ trợ tiếp nhé!`;
+    const now = new Date();
+    const simulatedMessage: ChatMessage = {
+      id: `bot-simulated-quote-${Date.now()}`,
+      sender: 'bot',
+      text: quoteText,
+      timestamp: now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+      aiTrace: {
+        source: 'rule',
+        reason: 'SIMULATED_OPS_QUOTE',
+        elapsedMs: 0,
+        steps: [{ node: 'ops_quote_simulation', status: 'ok', reason: 'SIMULATED_ONLY_NO_EXTERNAL_SEND', detail: { quoteAmountVnd } }],
+      },
+    };
+    setShippingInfo((current) => ({
+      ...current,
+      isConfirmed: false,
+      nextAction: 'SIMULATED_QUOTE_SENT',
+      serviceDraft: {
+        ...(current.serviceDraft || { fields: {}, ready: true, missing: [] }),
+        ready: true,
+        missing: [],
+        quoteStatus: 'quoted',
+        quoteAmountVnd,
+        quoteMarkedAt: now.toISOString(),
+        quoteMarkedBy: 'Ops giả lập',
+      },
+    }));
+    setMessages((previous) => [...previous, simulatedMessage]);
   };
 
   const handleUpdateShippingInfo = (updated: ShippingInfo) => {
@@ -351,16 +411,29 @@ export default function App() {
     });
   };
 
+  const handleLiveCustomerChange = useCallback((customer: { shipping_info?: unknown } | null) => {
+    const info = customer?.shipping_info;
+    if (!info || typeof info !== 'object' || Array.isArray(info)) {
+      setShippingInfo({ ...INITIAL_MAIN_ZALO_INFO });
+      return;
+    }
+    const merged = { ...INITIAL_MAIN_ZALO_INFO, ...(info as Partial<ShippingInfo>) };
+    setShippingInfo(merged);
+    setTrackingCode(typeof (info as Record<string, unknown>).trackingCode === 'string'
+      ? String((info as Record<string, unknown>).trackingCode)
+      : generateTrackingCode());
+  }, []);
+
   const handleReset = () => {
     conversationVersion.current++;
     setIsLoading(false);
-    setShippingInfo(INITIAL_SHIPPING_INFO);
+    setShippingInfo({ ...INITIAL_MAIN_ZALO_INFO });
     setTrackingCode(generateTrackingCode());
     setMessages([
       {
         id: `msg-reset-${Date.now()}`,
         sender: 'bot',
-        text: GROUP_MENU,
+        text: MAIN_ZALO_WELCOME,
       quickReplies: [],
         timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
       },
@@ -368,13 +441,15 @@ export default function App() {
   };
 
   const resetExperimentSession = (mode: ExperimentMode = experimentMode) => {
+    delete experimentSessions.current[mode];
     setExperimentMode(mode);
     setExperimentId(`experiment-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     setExperimentPassengerDraft({ flow: null, fields: {} });
-    setExperimentShippingInfo({ ...INITIAL_SHIPPING_INFO });
+    const initialMainTestInfo = { ...INITIAL_MAIN_ZALO_INFO, trackingCode: generateTrackingCode() };
+    setExperimentShippingInfo(mode === 'main_test' ? initialMainTestInfo : { ...INITIAL_SHIPPING_INFO });
     setExperimentMessages([{
       id: `experiment-welcome-${mode}-${Date.now()}`, sender: 'bot',
-      text: 'Chào anh/chị, mình có thể hỗ trợ gì cho anh/chị hôm nay?',
+      text: mode === 'main_test' ? MAIN_ZALO_WELCOME : mode === 'default' ? GROUP_MENU : 'Chào anh/chị, mình có thể hỗ trợ gì cho anh/chị hôm nay?',
       timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
     }]);
     setIsOpsActive(false);
@@ -384,6 +459,49 @@ export default function App() {
     setMatchedPartner(null);
     setIsPassengerMatching(false);
     setIsExperimentLoading(false);
+  };
+
+  const switchWorkspace = (workspace: WorkspaceId) => {
+    const currentWorkspace: WorkspaceId = isExperimentMode ? experimentMode : 'zalo_live';
+    if (workspace === currentWorkspace || isLoading || isExperimentLoading || isPassengerMatching) return;
+
+    if (isExperimentMode) {
+      experimentSessions.current[experimentMode] = {
+        messages: experimentMessages,
+        id: experimentId,
+        passengerDraft: experimentPassengerDraft,
+        shippingInfo: experimentShippingInfo,
+        opsActive: isOpsActive,
+        opsWindowOpen: isOpsWindowOpen,
+        opsName,
+        opsMessages,
+        passengerMatching: isPassengerMatching,
+        matchedPartner,
+      };
+    }
+
+    if (workspace === 'zalo_live') {
+      setIsExperimentMode(false);
+      return;
+    }
+
+    const snapshot = experimentSessions.current[workspace];
+    if (!snapshot) {
+      resetExperimentSession(workspace);
+    } else {
+      setExperimentMode(workspace);
+      setExperimentMessages(snapshot.messages);
+      setExperimentId(snapshot.id);
+      setExperimentPassengerDraft(snapshot.passengerDraft);
+      setExperimentShippingInfo(snapshot.shippingInfo);
+      setIsOpsActive(snapshot.opsActive);
+      setIsOpsWindowOpen(snapshot.opsWindowOpen);
+      setOpsName(snapshot.opsName);
+      setOpsMessages(snapshot.opsMessages);
+      setIsPassengerMatching(snapshot.passengerMatching);
+      setMatchedPartner(snapshot.matchedPartner);
+    }
+    setIsExperimentMode(true);
   };
 
   const addExperimentBotMessage = (text: string, trace?: Array<{ step: string; status: 'ok' | 'skip' | 'error' | 'info'; detail?: unknown }>, replyToId?: string, source: AITrace['source'] = 'rule', elapsedMs = 0, reason = 'PASSENGER_EXPERIMENT_AGENT') => {
@@ -469,7 +587,13 @@ export default function App() {
         : cargoMode
         ? await postCargoAgentTurn({ experimentId, message: userText, history: historyPayload.slice(-5), currentInfo: experimentShippingInfo })
         : await (async () => {
-          return requestChatJob({ message: userText, history: historyPayload, currentInfo: experimentShippingInfo, experimentMode }, userMsg.id);
+          return requestChatJob({
+            message: userText,
+            history: historyPayload,
+            currentInfo: experimentShippingInfo,
+            experimentMode,
+            channel: experimentMode === 'main_test' ? 'zalo' : 'web',
+          }, userMsg.id);
         })();
       if (passengerMode || cargoMode) {
         if (data.bookingDraft) setExperimentPassengerDraft(data.bookingDraft);
@@ -495,6 +619,37 @@ export default function App() {
           steps: [{ node: 'web_request', status: 'error', reason: 'EXPERIMENT_CHAT_REQUEST_FAILED' }] },
       }]);
     } finally { setIsExperimentLoading(false); }
+  };
+
+  const handleSimulateExperimentQuote = (quoteAmountVnd: number) => {
+    if (experimentMode !== 'main_test' || !(experimentShippingInfo.isComplete || experimentShippingInfo.serviceDraft?.ready)) return;
+    const now = new Date();
+    const reply = `Dạ, bên em xin gửi báo giá cước vận chuyển cho đơn hàng của anh/chị là ${quoteAmountVnd.toLocaleString('vi-VN')}đ ạ. Anh/chị xem mức giá này có phù hợp không để em hỗ trợ tiếp nhé!`;
+    const botMessage: ChatMessage = {
+      id: `main-test-quote-${Date.now()}`,
+      sender: 'bot',
+      text: reply,
+      timestamp: now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+      aiTrace: {
+        source: 'rule', reason: 'SIMULATED_OPS_QUOTE', elapsedMs: 0,
+        steps: [{ node: 'ops_quote_simulation', status: 'ok', reason: 'SIMULATED_ONLY_NO_EXTERNAL_SEND', detail: { quoteAmountVnd } }],
+      },
+    };
+    setExperimentShippingInfo((current) => ({
+      ...current,
+      isConfirmed: false,
+      nextAction: 'SIMULATED_QUOTE_SENT',
+      serviceDraft: {
+        ...(current.serviceDraft || { fields: {}, ready: true, missing: [] }),
+        ready: true,
+        missing: [],
+        quoteStatus: 'quoted',
+        quoteAmountVnd,
+        quoteMarkedAt: now.toISOString(),
+        quoteMarkedBy: 'Ops giả lập',
+      },
+    }));
+    setExperimentMessages((previous) => [...previous, botMessage]);
   };
 
   const handlePassengerBookingReady = async (_flow: 'ride' | 'rental', booking: Record<string, unknown>) => {
@@ -603,7 +758,7 @@ export default function App() {
         hasApiKey={hasApiKey}
         completionRate={shippingInfo.completionRate}
         onReset={handleReset}
-        onOpenSamples={() => setIsSamplesOpen(true)}
+        onOpenSamples={() => { switchWorkspace('default'); setIsSamplesOpen(true); }}
         onOpenHistory={() => setIsHistoryOpen(true)}
         savedOrdersCount={savedOrders.length}
         onOpenZaloStatus={() => setIsZaloOpen(true)}
@@ -617,33 +772,43 @@ export default function App() {
 
       {/* Main App Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-5 lg:p-6 print:hidden">
-        {/* Core 2-Column Responsive Workspace */}
-        <div className={`grid grid-cols-1 ${isExperimentMode ? 'lg:grid-cols-2' : 'lg:grid-cols-12'} gap-5 h-[calc(100vh-6.5rem)] min-h-[600px]`}>
-          {/* Left Column: AI Interactive Chat (7 cols on lg) */}
+        <nav aria-label="Sáu vùng chat" className="mb-4 grid grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm sm:grid-cols-3 xl:grid-cols-6">
+          {WORKSPACES.map((workspace) => {
+            const active = (isExperimentMode ? experimentMode : 'zalo_live') === workspace.id;
+            return <button
+              key={workspace.id}
+              type="button"
+              aria-pressed={active}
+              disabled={isLoading || isExperimentLoading || isPassengerMatching}
+              onClick={() => switchWorkspace(workspace.id)}
+              className={'min-h-11 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors disabled:cursor-wait disabled:opacity-60 sm:text-sm ' + (active
+                ? workspace.id === 'zalo_live' ? 'bg-emerald-600 text-white shadow-sm' : 'bg-violet-700 text-white shadow-sm'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100')}
+            >{workspace.label}</button>;
+          })}
+        </nav>
+
+        {/* Each workspace has its own chat context; only workspace 1 reads/sends CRM messages. */}
+        <div className={`grid grid-cols-1 ${isExperimentMode ? 'lg:grid-cols-2' : 'lg:grid-cols-12'} gap-5 h-[calc(100vh-10.5rem)] min-h-[560px]`}>
           <div className={`${isExperimentMode ? 'lg:col-span-1' : 'lg:col-span-7'} h-full flex flex-col min-h-0`}>
             {isExperimentMode ? <ExperimentChatPanel
               messages={experimentMessages}
               isLoading={isExperimentLoading}
               mode={experimentMode}
-              onModeChange={resetExperimentSession}
               onSendMessage={handleSendExperimentMessage}
-              onBack={() => setIsExperimentMode(false)}
               onReset={() => resetExperimentSession()}
               isOpsActive={isOpsActive}
               onOpenOps={() => setIsOpsWindowOpen(true)}
-            /> : <ChatPanel
-              messages={messages}
-              isLoading={isLoading}
-              onSendMessage={handleSendMessage}
-              shippingInfo={shippingInfo}
-              onSelectQuickReply={handleSendMessage}
-              onOpenExperiment={() => setIsExperimentMode(true)}
-            />}
+            /> : <ZaloLiveChatPanel connected={isZaloConnected} onCustomerChange={handleLiveCustomerChange} />}
           </div>
 
-          {/* Right Column: Live Companion Waybill (5 cols on lg) */}
+          {/* Companion panel belongs to the selected area and uses its matching data. */}
           {isExperimentMode ? <div className="lg:col-span-1 h-full min-h-0">
-            {experimentMode === 'passenger' ? <PassengerBookingPanel
+            {experimentMode === 'main_test' ? <MainChatTestContextPanel
+              info={experimentShippingInfo}
+              onSimulateQuote={handleSimulateExperimentQuote}
+              onReset={() => resetExperimentSession('main_test')}
+            /> : experimentMode === 'passenger' ? <PassengerBookingPanel
               key={experimentId}
               draft={experimentPassengerDraft}
               onBookingReady={handlePassengerBookingReady}
@@ -661,6 +826,7 @@ export default function App() {
               shippingInfo={shippingInfo}
               onUpdateInfo={handleUpdateShippingInfo}
               onConfirmOrder={handleConfirmOrder}
+              onSimulateQuote={handleSimulateQuote}
               trackingCode={trackingCode}
               routingConfig={routingConfig}
             /> : <ServiceDraftCard info={shippingInfo} onReset={handleReset} />}
@@ -679,7 +845,7 @@ export default function App() {
       <SamplePromptsModal
         isOpen={isSamplesOpen}
         onClose={() => setIsSamplesOpen(false)}
-        onSelectPrompt={handleSendMessage}
+        onSelectPrompt={handleSendExperimentMessage}
       />
 
       <OrderHistoryModal

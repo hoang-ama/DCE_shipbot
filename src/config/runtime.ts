@@ -16,7 +16,7 @@ export const runtime = {
     idleFollowUp: true,
   },
   chatbot: {
-    rideModel: 'gemini-3.8-flash',
+    rideModel: 'gemini-3.1-flash-lite',
     maxSessionHistory: 100,
     maxContextMessages: 30,
   },

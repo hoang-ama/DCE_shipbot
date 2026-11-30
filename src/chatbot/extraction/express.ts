@@ -1987,7 +1987,7 @@ export function isCustomerConfirmation(text: string | undefined | null): boolean
 
   // 1. Nếu chứa từ ngữ phủ định, thắc mắc tại sao hoặc yêu cầu sửa đổi cụ thể -> KHÔNG phải là xác nhận
   if (
-    /(?:không\s*(?:phải|đúng|chuẩn|chính\s*xác|được|đồng\s*ý)|sai\s*(?:rồi|địa\s*chỉ|thông\s*tin)?|nhầm|sửa|thay\s*đổi|chỉnh\s*lại|đổi\s*(?:lại|thành|sang)|sao\s*lại|tại\s*sao|chờ\s*(?:tí|chút|đã)|đợi\s*(?:tí|chút|đã))\b/i.test(t)
+    /(?:^|[^\p{L}\p{N}])(?:không\s*(?:phải|đúng|chuẩn|chính\s*xác|được|đồng\s*ý)|sai\s*(?:rồi|địa\s*chỉ|thông\s*tin)?|nhầm|sửa|thay\s*đổi|chỉnh\s*lại|đổi\s*(?:lại|thành|sang)|sao\s*lại|tại\s*sao|chờ\s*(?:tí|chút|đã)|đợi\s*(?:tí|chút|đã))(?=$|[^\p{L}\p{N}])/iu.test(t)
   ) {
     return false;
   }
@@ -2017,10 +2017,10 @@ export function isCustomerConfirmation(text: string | undefined | null): boolean
 
   // 6. Nhóm ĐÚNG RỒI / CHUẨN RỒI / CHÍNH XÁC (ví dụ: "đúng rồi em", "chuẩn rồi em", "thông tin đúng rồi", "chuẩn luôn", "chính xác rồi", "đúng hết rồi", "chuẩn chỉ rồi", "đúng chuẩn rồi", "thấy đúng rồi")
   if (
-    /\b(?:đúng|dung)\s*(?:rồi|roi|r|hết\s*rồi|đấy|đó|nha|nhé|nhe|em|ạ|a|chuẩn|thông\s*tin|cả\s*rồi|luôn)\b/i.test(t) ||
-    /\b(?:chuẩn|chuan)\s*(?:rồi|roi|r|đấy|đó|nha|nhé|nhe|em|ạ|a|luôn|luon|chỉ|xác|quá)\b/i.test(t) ||
-    /\b(?:chính\s*xác|chinh\s*xac)\b/i.test(t) ||
-    /\b(?:thông\s*tin|thấy)\s*(?:đúng|chuẩn|chính\s*xác)\b/i.test(t)
+    /(?:^|[^\p{L}\p{N}])(?:đúng|dung)\s*(?:rồi|roi|r|hết\s*rồi|đấy|đó|nha|nhé|nhe|em|ạ|a|chuẩn|thông\s*tin|cả\s*rồi|luôn)(?=$|[^\p{L}\p{N}])/iu.test(t) ||
+    /(?:^|[^\p{L}\p{N}])(?:chuẩn|chuan)\s*(?:rồi|roi|r|đấy|đó|nha|nhé|nhe|em|ạ|a|luôn|luon|chỉ|xác|quá)(?=$|[^\p{L}\p{N}])/iu.test(t) ||
+    /(?:^|[^\p{L}\p{N}])(?:chính\s*xác|chinh\s*xac)(?=$|[^\p{L}\p{N}])/iu.test(t) ||
+    /(?:^|[^\p{L}\p{N}])(?:thông\s*tin|thấy)\s*(?:đúng|chuẩn|chính\s*xác)(?=$|[^\p{L}\p{N}])/iu.test(t)
   ) {
     return true;
   }
@@ -2034,8 +2034,8 @@ export function isCustomerConfirmation(text: string | undefined | null): boolean
 
   // 8. Nhóm ĐỒNG Ý / NHẤT TRÍ / ĐƯỢC RỒI (ví dụ: "anh đồng ý nhé", "đồng ý em", "nhất trí nhé em", "được rồi em", "được em nhé", "ok nha")
   if (
-    /\b(?:đồng\s*ý|dong\s*y|nhất\s*trí|nhat\s*tri)\b/i.test(t) ||
-    /\b(?:được|duoc)\s*(?:rồi|roi|r|em|ạ|a|nha|nhé|nhe|luôn|đấy|đó)\b/i.test(t)
+    /(?:^|[^\p{L}\p{N}])(?:đồng\s*ý|dong\s*y|nhất\s*trí|nhat\s*tri)(?=$|[^\p{L}\p{N}])/iu.test(t) ||
+    /(?:^|[^\p{L}\p{N}])(?:được|duoc)\s*(?:rồi|roi|r|em|ạ|a|nha|nhé|nhe|luôn|đấy|đó)(?=$|[^\p{L}\p{N}])/iu.test(t)
   ) {
     return true;
   }

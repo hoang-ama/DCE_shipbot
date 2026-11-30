@@ -1,6 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
 import {
-  ArrowLeft,
   Bot,
   Check,
   Copy,
@@ -14,14 +13,15 @@ import {
 import type { AITraceStep, ChatMessage } from '../../../shared/types';
 import { copyTraceText, formatTraceTurn, MAX_COPIED_TURNS, type TraceTurn } from '../../trace-copy';
 
-export type ExperimentMode = 'default' | 'passenger' | 'cargo' | 'tour';
+export type ExperimentMode = 'main_test' | 'default' | 'passenger' | 'cargo' | 'tour';
 
-const MODES: Array<{ id: ExperimentMode; label: string; description: string }> = [
-  { id: 'default', label: 'Mặc định', description: 'Chưa rõ khách muốn dịch vụ nào' },
-  { id: 'passenger', label: 'Chuyển người', description: 'Ride và thuê xe' },
-  { id: 'cargo', label: 'Chuyển hàng', description: 'Express và xe tải' },
-  { id: 'tour', label: 'Tour', description: 'Du lịch và tour' },
-];
+const MODE_LABELS: Record<ExperimentMode, string> = {
+  main_test: 'Chat chính thử nghiệm · Luồng Zalo Express',
+  default: '2 · Thử nghiệm mặc định / Multi-service',
+  passenger: '3 · Chuyển người',
+  cargo: '4 · Chuyển hàng',
+  tour: '5 · Tour',
+};
 
 const NODE_LABELS: Record<string, string> = {
   passenger_agent: 'Điều phối chatbot chuyển người',
@@ -64,9 +64,7 @@ interface ExperimentChatPanelProps {
   messages: ChatMessage[];
   isLoading: boolean;
   mode: ExperimentMode;
-  onModeChange: (mode: ExperimentMode) => void;
   onSendMessage: (text: string) => void;
-  onBack: () => void;
   onReset: () => void;
   isOpsActive: boolean;
   onOpenOps: () => void;
@@ -99,9 +97,7 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
   messages,
   isLoading,
   mode,
-  onModeChange,
   onSendMessage,
-  onBack,
   onReset,
   isOpsActive,
   onOpenOps,
@@ -113,7 +109,7 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const traceDialogRef = useRef<HTMLDialogElement>(null);
   const traceButtonRef = useRef<HTMLButtonElement>(null);
-  const selectedMode = MODES.find((item) => item.id === mode) || MODES[0];
+  const selectedMode = MODE_LABELS[mode];
   const traceTurns = makeTraceTurns(messages, mode);
   const copiedTurns = traceTurns.slice(-MAX_COPIED_TURNS);
 
@@ -163,38 +159,19 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
             <FlaskConical className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-bold">Chatbot thử nghiệm</h2>
-            <p className="truncate text-xs text-violet-200">Đang thử: {selectedMode.label}</p>
+            <h2 className="truncate text-sm font-bold">{selectedMode}</h2>
+            <p className="truncate text-xs text-violet-200">Phiên thử nghiệm độc lập · Không gửi tin Zalo thật</p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button type="button" onClick={onReset} className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 px-3 py-2 text-xs font-semibold text-white hover:bg-white/10" title="Xóa phiên thử nghiệm và bắt đầu lại">
             <RotateCcw className="h-4 w-4" /> Reset
           </button>
-          <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 px-3 py-2 text-xs font-semibold text-white hover:bg-white/10">
-            <ArrowLeft className="h-4 w-4" /> Chat chính
-          </button>
         </div>
       </header>
 
-      <div className="border-b border-slate-200 bg-white p-3">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="Chế độ thử nghiệm nội bộ">
-          {MODES.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              disabled={isLoading || isOpsActive}
-              aria-pressed={mode === item.id}
-              onClick={() => item.id !== mode && onModeChange(item.id)}
-              className={'rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-60 ' + (mode === item.id ? 'border-violet-400 bg-violet-50 ring-1 ring-violet-200' : 'border-slate-200 hover:border-violet-300 hover:bg-violet-50/50')}
-            >
-              <span className="block text-sm font-bold text-slate-800">{item.label}</span>
-              <span className="mt-0.5 block text-[10px] leading-snug text-slate-500">{item.description}</span>
-            </button>
-          ))}
-        </div>
-        <p className="mt-2 px-1 text-[11px] text-slate-500">Các chế độ trên chỉ dành cho người thử nghiệm. Trong hội thoại, bot chỉ nhắn tin và không hiển thị nút lựa chọn cho khách.</p>
-        <p className="mt-1 px-1 text-[11px] text-amber-700">{mode === 'passenger' ? 'Tin nhắn dùng Qwen3-0.6B local qua cổng 8765; lời chào ngắn do rule xử lý. Matcher đối tác vẫn là giả lập, không gửi booking thật.' : 'Chế độ này dùng pipeline chat hiện tại; các pipeline riêng sẽ được nối sau.'}</p>
+      <div className="border-b border-slate-200 bg-white px-4 py-2">
+        <p className="text-[11px] text-slate-500">{mode === 'main_test' ? 'Cùng pipeline Express của chat Zalo thật · channel=zalo · hội thoại và dữ liệu được cô lập, không gửi tin ra OA.' : mode === 'default' ? 'Pipeline đa dịch vụ hiện tại · channel=web.' : mode === 'passenger' ? 'Pipeline chuyển người riêng · booking/ghép đối tác đang ở chế độ thử nghiệm.' : mode === 'cargo' ? 'Pipeline chuyển hàng riêng · dữ liệu hội thoại tách khỏi các vùng khác.' : 'Pipeline Tour · Gemini chính, Qwen dự phòng.'}</p>
         {isOpsActive && <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
           <span>Ops đã tiếp quản. Bot tạm dừng trả lời; tin nhắn tiếp theo của khách sẽ chuyển vào khung Ops.</span>
           <button type="button" onClick={onOpenOps} className="shrink-0 rounded-lg bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800">Mở khung Ops</button>
@@ -252,7 +229,7 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
       >
         <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
           <div>
-            <h2 id="experiment-ai-trace-title" className="flex items-center gap-2 text-lg font-bold"><Workflow className="h-5 w-5 text-violet-700" /> Luồng xử lý AI · {selectedMode.label}</h2>
+            <h2 id="experiment-ai-trace-title" className="flex items-center gap-2 text-lg font-bold"><Workflow className="h-5 w-5 text-violet-700" /> Luồng xử lý AI · {selectedMode}</h2>
             <p className="mt-1 text-xs text-slate-500">{traceTurns.length} log nền · Hiển thị {copiedTurns.length} luồng gần nhất để sao chép</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">

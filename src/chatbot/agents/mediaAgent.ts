@@ -184,7 +184,7 @@ export async function transcribeLogisticsAudio(body: {
       },
     };
 
-    const candidateModels = ['gemini-3.5-transcribe', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
+    const candidateModels = ['gemini-3.5-transcribe', 'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
     let lastError: any = null;
 
     for (const model of candidateModels) {

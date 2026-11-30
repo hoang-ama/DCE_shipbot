@@ -1,4 +1,3 @@
-import { ThinkingLevel } from '@google/genai';
 import { apiKey, geminiState } from '../models/gemini';
 
 export { apiKey, geminiState };
@@ -28,17 +27,12 @@ export async function callGeminiStructured(
     throw new Error('Gemini client is not initialized');
   }
 
-  const candidateModels = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-flash-latest'];
+  const candidateModels = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
   let lastError: any = null;
 
   for (const model of candidateModels) {
     try {
-      const thinkingConfig =
-        model === 'gemini-3.8-flash'
-          ? { thinkingLevel: ThinkingLevel.LOW }
-          : model === 'gemini-3.1-flash-lite'
-          ? { thinkingLevel: ThinkingLevel.MINIMAL }
-          : undefined;
+      const thinkingConfig = { thinkingBudget: 0 };
 
       const response = await callWithTimeout(
         geminiState.ai.models.generateContent({

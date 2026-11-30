@@ -40,7 +40,7 @@ Hệ thống AI Agent CSKH và **Master Multi-Agent Logistics Orchestrator** cho
 
 ### 5. Giao Diện Quản Trị, Simulator 3 Kênh & Bảo Mật `ADMIN_PASSCODE`
 - **Giao diện chính (`/`)**: Chat AI Web, Phiếu vận đơn trực quan (`WaybillCard`), **CRM Khách Zalo** (lọc hội thoại theo từng phiên 24h), **Điều phối Live 3 Kênh** (`DispatchMonitorModal`), cấu hình **Zalo OA** & lịch sử đơn.
-- **Simulator 3 Kênh (`/playground.html`)**: Mô phỏng trực tiếp chu trình 15 trạng thái giữa Khách hàng $\leftrightarrow$ AI CSKH $\leftrightarrow$ DCE $\leftrightarrow$ CSĐT kèm sơ đồ State Machine (Mermaid), dịch thuật và nhập giọng nói (`gemini-3.5-transcribe` / `gemini-3.8-flash`).
+- **Simulator 3 Kênh (`/playground.html`)**: Mô phỏng trực tiếp chu trình 15 trạng thái giữa Khách hàng $\leftrightarrow$ AI CSKH $\leftrightarrow$ DCE $\leftrightarrow$ CSĐT kèm sơ đồ State Machine (Mermaid), dịch thuật và nhập giọng nói (`gemini-3.5-transcribe` / `gemini-2.5-flash-lite`).
 - **Bảo vệ API quản trị nhẹ (`ADMIN_PASSCODE`)**: Khi đặt biến `ADMIN_PASSCODE` trong `.env`, [`src/shared/access-guard.ts`](src/shared/access-guard.ts) tự yêu cầu đăng nhập ([`AdminAuthModal.tsx`](src/frontend/components/AdminAuthModal.tsx)) cho các endpoint nhạy cảm (`/api/crm/*`, `/api/dispatch/*`, `/api/orders`, `/api/config/*`, `/api/ops/*`, `/api/pricing/routes*`, `/api/zalo/oauth/*`, `/api/db/*`); khi để trống `ADMIN_PASSCODE` sẽ mở để thuận tiện UAT.
 
 ---

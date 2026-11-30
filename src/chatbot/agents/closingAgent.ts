@@ -2,11 +2,13 @@ import { Type } from '@google/genai';
 import { apiKey, callGeminiStructured, isGeminiQuotaError } from './gemini-structured';
 import { expandVietnameseShorthand } from './mediaAgent';
 import { formatVnd, parseBaseQuoteAmountVnd, type OrderFormData } from './dispatchAgent';
+import { callPassengerQwen, parsePassengerQwenJson } from '../../../chatbot/passenger-transport/qwen-client';
 
 export function buildPaymentLinkMessage(
   trackingCode: string,
   baseUrl?: string,
-  totalVnd?: number | null
+  totalVnd?: number | null,
+  includeCashOption = true
 ): string {
   const safeBase = (baseUrl || process.env.APP_URL || 'http://localhost:2700').replace(/\/+$/, '');
   const payUrl = `${safeBase}/pay/${trackingCode}`;
@@ -14,7 +16,9 @@ export function buildPaymentLinkMessage(
   return (
     `💳 Dạ gửi anh/chị link thanh toán VietQR cho đơn #${trackingCode}${amountText} ạ:\n` +
     `👉 ${payUrl}\n` +
-    `(Hoặc anh/chị có thể thanh toán trực tiếp cho tài xế khi bàn giao / nhận hàng đều được ạ!)`
+    (includeCashOption
+      ? `(Hoặc anh/chị có thể thanh toán trực tiếp cho tài xế khi bàn giao / nhận hàng đều được ạ!)`
+      : '')
   );
 }
 
@@ -64,7 +68,7 @@ export function evaluateNegotiationOffer(
 }
 
 export function fallbackCustomerQuoteResponse(message: string): {
-  decision: 'ACCEPT' | 'DECLINE' | 'ASK_INFO';
+  decision: 'ACCEPT' | 'DECLINE' | 'UNCLEAR';
   translated_to_staff?: string;
   message_to_partner?: string;
   reply_to_customer: string;
@@ -74,12 +78,13 @@ export function fallbackCustomerQuoteResponse(message: string): {
 
   const isQuestion =
     lower.includes('?') ||
-    /\b(hỏi|cho hỏi|có hỗ trợ|có bốc|bao gồm|mấy giờ|khi nào|bao lâu|xe gì|nhiệt độ|bảo hiểm|hóa đơn|vat|giảm|bớt|thương lượng|được không|đc không|sao|thế nào|như nào|nào|không ạ|ko ạ|how|what|when|which|can you|do you|is there|include)\b/i.test(
+      /\b(hỏi|cho hỏi|có hỗ trợ|có bốc|bao gồm|mấy giờ|khi nào|bao lâu|xe gì|nhiệt độ|bảo hiểm|hóa đơn|vat|giảm|bớt|thương lượng|được không|đc không|sao|thế nào|như nào|nào|how|what|when|which|can you|do you|is there|include)\b/i.test(
       lower
     );
 
   const isAccept =
     !isQuestion &&
+    !/\b(?:không|ko|chưa)\s+(?:chốt|đồng ý|đặt|làm|nhận|đi|gửi)\b/iu.test(lower) &&
     /\b(chốt|đồng ý|ok|oke|okie|okay|nhất trí|làm đi|đi đơn|đặt xe|tiến hành|chạy đi|lấy đi|chấp nhận|gửi xe|confirm|accept|agreed|deal|yes|book|proceed|go ahead)\b/i.test(
       lower
     );
@@ -95,95 +100,142 @@ export function fallbackCustomerQuoteResponse(message: string): {
 
   const isDecline =
     !isQuestion &&
-    (lower === 'không' ||
-      lower === 'ko' ||
-      lower === 'k' ||
-      lower === 'thôi' ||
-      lower === 'no' ||
-      /\b(từ chối|hủy|huỷ|không đi|ko đi|không đặt|ko đặt|không chốt|ko chốt|không gửi|ko gửi|thôi không|thôi nhé|thôi ạ|đắt quá|cao quá|mắc quá|bên khác|không cần nữa|ko cần|cancel|decline|reject|no thanks|too expensive|never mind)\b/i.test(
+    /^(?:(?:dạ|vâng|ừm?)\s+)?(?:không|ko|k|thôi|no)(?:\s+(?:ạ|nhé|em|anh|chị))?[.! ]*$/iu.test(lower) ||
+    (!isQuestion && /\b(từ chối|không đồng ý|ko đồng ý|hủy|huỷ|không đi(?: nữa)?|ko đi(?: nữa)?|không đặt(?: nữa)?|ko đặt(?: nữa)?|không chốt(?: nữa)?|ko chốt(?: nữa)?|không gửi(?: nữa)?|ko gửi(?: nữa)?|không lấy(?: nữa)?|ko lấy(?: nữa)?|không nhận(?: nữa)?|ko nhận(?: nữa)?|không tiếp tục|ko tiếp tục|thôi không|thôi nhé|thôi ạ|không cần nữa|ko cần nữa|bên khác|cancel|decline|reject|no thanks|never mind)\b/i.test(
         lower
       ));
 
   if (isDecline) {
     return {
       decision: 'DECLINE',
-      reply_to_customer: 'Dạ anh/chị cần em hỗ trợ gì thêm thì cứ nhắn em ạ.',
+      reply_to_customer: '',
     };
   }
 
   return {
-    decision: 'ASK_INFO',
+    decision: 'UNCLEAR',
     translated_to_staff: expanded,
     reply_to_customer: '',
   };
+}
+
+export type QuoteDecision = 'ACCEPT' | 'DECLINE' | 'UNCLEAR';
+
+/** Conservative rule classifier: questions and bargaining are not treated as a refusal. */
+export function classifyCustomerQuoteByRule(message: string): QuoteDecision {
+  const result = fallbackCustomerQuoteResponse(message);
+  return result.decision;
+}
+
+function safeHistory(history: Array<{ role?: string; sender?: string; content?: string; text?: string }> = []) {
+  const selected: Array<{ role: string; content: string }> = [];
+  let size = 0;
+  // Keep the newest chat context up to an approximate 20k-token budget, leaving room
+  // for the system prompt and generated answer within Qwen's context window.
+  for (let i = history.length - 1; i >= 0 && size < 80_000; i--) {
+    const item = history[i];
+    const content = String(item.content || item.text || '').slice(-3_000);
+    const remaining = 80_000 - size;
+    if (!content || remaining <= 0) continue;
+    const clipped = content.length > remaining ? content.slice(-remaining) : content;
+    selected.push({ role: item.role || item.sender || 'user', content: clipped });
+    size += clipped.length;
+  }
+  return selected.reverse();
+}
+
+export async function classifyCustomerQuoteWithQwen(body: {
+  message: string; quotePartner?: string; form?: Partial<OrderFormData>;
+  history?: Array<{ role?: string; sender?: string; content?: string; text?: string }>;
+}) {
+  const system = `Bạn phân loại phản hồi của khách sau khi nhận báo giá vận chuyển. Chọn đúng một trạng thái: ACCEPT (khách đồng ý rõ ràng với báo giá/chốt đơn), DECLINE (khách nói rõ không nhận báo giá/không đi đơn/dừng đơn), UNCLEAR (hỏi thêm, mặc cả, cảm thán giá đắt/cao nhưng chưa nói rõ từ chối, hoặc không thể hiện quyết định). Không suy diễn từ chối chỉ vì khách hỏi giảm giá hay nói giá cao. Chỉ xét tin mới nhất; lịch sử chỉ để hiểu tham chiếu. Trả JSON duy nhất: {"decision":"ACCEPT|DECLINE|UNCLEAR"}.`;
+  const result = await callPassengerQwen(system, {
+    quotePartner: body.quotePartner || 'DCE',
+    history: safeHistory(body.history),
+    latestMessage: body.message,
+  }, 80, 30_000);
+  const parsed = parsePassengerQwenJson(result.text);
+  if (!['ACCEPT', 'DECLINE', 'UNCLEAR'].includes(parsed?.decision)) throw new Error('QWEN_QUOTE_DECISION_SCHEMA');
+  return { decision: parsed.decision as QuoteDecision, elapsedMs: result.elapsedMs, model: result.model, rawOutput: result.text };
+}
+
+export async function askCustomerQuoteClarificationWithQwen(body: {
+  message: string; quotePartner?: string; form?: Partial<OrderFormData>;
+  history?: Array<{ role?: string; sender?: string; content?: string; text?: string }>;
+}) {
+  const system = `Bạn là CSKH vận chuyển. Khách vừa nhận báo giá nhưng chưa thể hiện rõ đồng ý hay từ chối. Đọc lịch sử hội thoại được cung cấp để hiểu đầy đủ trao đổi, hỏi ngắn gọn một câu để làm rõ khách muốn chốt theo báo giá, cần giải đáp thêm, hay không tiếp tục. Không tự giảm giá, không tự xác nhận đơn, không bịa chính sách hoặc cam kết. Trả JSON duy nhất {"reply":"..."}.`;
+  const result = await callPassengerQwen(system, {
+    quotePartner: body.quotePartner || 'DCE',
+    quoteContext: body.form || {},
+    history: safeHistory(body.history),
+    latestMessage: body.message,
+  }, 160, 30_000);
+  const parsed = parsePassengerQwenJson(result.text);
+  if (typeof parsed?.reply !== 'string' || !parsed.reply.trim()) throw new Error('QWEN_QUOTE_CLARIFICATION_SCHEMA');
+  return { reply: parsed.reply.trim().slice(0, 1200), elapsedMs: result.elapsedMs, model: result.model, rawOutput: result.text };
 }
 
 export async function analyzeCustomerQuoteResponse(body: {
   message?: string;
   quotePartner?: string;
   form?: Partial<OrderFormData>;
+  history?: Array<{ role?: string; sender?: string; content?: string; text?: string }>;
+  forceGemini?: boolean;
+  discountOfferVnd?: number;
 } = {}): Promise<any> {
   try {
     const { message, quotePartner = 'DCE', form } = body;
     if (!message) return { error: 'Message is required' };
 
-    if (!apiKey) {
-      return { ...fallbackCustomerQuoteResponse(message), model_used: 'fallback' };
-    }
+    // Dedicated post-quote Gemini prompt: classify only. Rule Base owns the three
+    // resulting actions, so Gemini must not negotiate or write a customer reply.
+    if (!apiKey) return {
+      ...fallbackCustomerQuoteResponse(message),
+      decision: classifyCustomerQuoteByRule(message),
+      reply_to_customer: '',
+      model_used: 'rule_fallback',
+    };
 
     const prompt = `
-Bạn là AI CSKH và biên dịch viên điều phối vận tải.
-Khách hàng vừa nhận được báo giá từ đối tác ${quotePartner} và phản hồi lại:
-"${message}"
+Bạn chỉ phân loại phản hồi mới nhất của khách sau khi khách đã nhận báo giá ${quotePartner}.
+Đây là giai đoạn SAU BÁO GIÁ. Không thu thập thêm dữ liệu đơn, không trả lời khách,
+không đề xuất giá, không tự giảm giá, không tạo link và không báo đã chuyển cho nhân viên.
 
-Thông tin đơn hàng:
-1) Địa chỉ lấy hàng: ${form?.dia_chi_lay_hang || ''}
-2) Địa chỉ giao hàng: ${form?.dia_chi_giao_hang || ''}
-3) Thông tin hàng: ${form?.thong_tin_hang || ''}
-4) Thời gian giao nhận: ${form?.thoi_gian_giao_nhan || ''}
+Phản hồi mới nhất của khách: ${JSON.stringify(message)}
+Ngữ cảnh hội thoại gần nhất:
+${safeHistory(body.history).map((item) => `${item.role}: ${item.content}`).join('\n') || '(chưa có)'}
+Thông tin đơn tham khảo: ${JSON.stringify({
+      pickup: form?.dia_chi_lay_hang || '',
+      destination: form?.dia_chi_giao_hang || '',
+      cargo: form?.thong_tin_hang || '',
+      deliveryTime: form?.thoi_gian_giao_nhan || '',
+    })}
 
-Nhiệm vụ bắt buộc:
-1. Phân loại "decision" thành 1 trong 3 giá trị duy nhất:
-   - "ACCEPT": Khách hàng đồng ý với báo giá, xác nhận chốt đơn, bảo đi đơn/đặt xe ("ok", "chốt", "đồng ý", "đi đơn đi", "làm nhé", "yes", "book"...).
-   - "DECLINE": Khách hàng từ chối báo giá, hủy hoặc không muốn gửi nữa ("không", "thôi", "đắt quá", "hủy", "không đi nữa", "no", "cancel"...).
-   - "ASK_INFO": Khách hàng hỏi thêm thông tin về dịch vụ/xe/thời gian/bốc xếp/bảo hiểm/hóa đơn/thương lượng giá... trước khi quyết định.
-2. Nếu decision == "ACCEPT":
-   - "message_to_partner": Đúng nguyên câu "Khách chốt, anh/chị đi đơn cho em nhé."
-   - "reply_to_customer": "Dạ em cảm ơn anh/chị đã xác nhận chốt đơn! Bên em đã báo đối tác đi đơn ngay cho mình ạ."
-3. Nếu decision == "DECLINE":
-   - "reply_to_customer": Đúng nguyên câu "Dạ anh/chị cần em hỗ trợ gì thêm thì cứ nhắn em ạ."
-4. Nếu decision == "ASK_INFO":
-   - "translated_to_staff": Dịch sát nghĩa câu hỏi/thắc mắc của khách sang tiếng Việt điều vận ngắn gọn, rõ ràng để chuyển tiếp cho đối tác ${quotePartner}.
-   - "reply_to_customer": ""
+Chọn đúng một nhãn:
+- ACCEPT: khách nói rõ đồng ý/chốt/tiến hành hoặc yêu cầu thông tin thanh toán.
+- DECLINE: khách nói rõ không tiếp tục, không chốt, hủy hoặc từ chối báo giá.
+- UNCLEAR: khách hỏi thêm, mặc cả, chỉ nói giá cao/đắt mà chưa từ chối rõ, đổi chủ đề,
+  hoặc bất kỳ trường hợp nào không xác định chắc chắn. Khi phân vân luôn chọn UNCLEAR.
+Chỉ xét ý định của khách; không coi câu của bot là bằng chứng đồng ý/từ chối.
+Trả đúng JSON {"decision":"ACCEPT|DECLINE|UNCLEAR"}.
 `;
 
     const { data: parsed, model_used } = await callGeminiStructured(prompt, {
       type: Type.OBJECT,
-      properties: {
-        decision: { type: Type.STRING },
-        translated_to_staff: { type: Type.STRING },
-        message_to_partner: { type: Type.STRING },
-        reply_to_customer: { type: Type.STRING },
-      },
-      required: ['decision', 'reply_to_customer'],
+      properties: { decision: { type: Type.STRING, enum: ['ACCEPT', 'DECLINE', 'UNCLEAR'] } },
+      required: ['decision'],
     });
 
-    if (parsed.decision === 'ACCEPT') {
-      parsed.message_to_partner = 'Khách chốt, anh/chị đi đơn cho em nhé.';
-      parsed.reply_to_customer =
-        parsed.reply_to_customer ||
-        'Dạ em cảm ơn anh/chị đã xác nhận chốt đơn! Bên em đã báo đối tác đi đơn ngay cho mình ạ.';
-    } else if (parsed.decision === 'DECLINE') {
-      parsed.reply_to_customer = 'Dạ anh/chị cần em hỗ trợ gì thêm thì cứ nhắn em ạ.';
-    } else {
-      parsed.reply_to_customer = '';
-    }
-
-    return { ...parsed, model_used };
+    const decision: QuoteDecision = ['ACCEPT', 'DECLINE', 'UNCLEAR'].includes(parsed?.decision)
+      ? parsed.decision
+      : 'UNCLEAR';
+    return { decision, reply_to_customer: '', translated_to_staff: '', message_to_partner: '', model_used };
   } catch (err: any) {
     return {
       ...fallbackCustomerQuoteResponse(body.message || ''),
-      model_used: 'smart-dispatch-engine',
+      decision: classifyCustomerQuoteByRule(body.message || ''),
+      reply_to_customer: '',
+      model_used: 'rule_fallback',
       quota_exceeded: isGeminiQuotaError(err),
     };
   }

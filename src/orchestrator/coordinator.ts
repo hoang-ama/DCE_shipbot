@@ -20,7 +20,6 @@ import {
 import {
   analyzeCustomerQuoteResponse,
   buildPaymentLinkMessage,
-  evaluateNegotiationOffer,
 } from '../chatbot/agents/closingAgent';
 import {
   OrderWorkflowState,
@@ -395,81 +394,112 @@ export async function handleCustomerZaloWorkflow(input: {
 
   // Customer responds after receiving a quote
   if (state === 'QUOTED_WAITING_CUSTOMER') {
-    const targetTier: PartnerTier = order.assignedPartner === 'CSDT' ? 'CSDT' : 'DCE';
-
-    if (!order.negotiationUsed) {
-      const neg = evaluateNegotiationOffer(
-        input.messageText,
-        order.estimatedPrice,
-        order.baseCostVnd
-      );
-      if (neg.canAutoAcceptDiscount && neg.discountedVnd && neg.replyToCustomer) {
-        await updateOrderWorkflow(order, {
-          estimatedPrice: neg.discountedVnd,
-          negotiationUsed: true,
-        });
-        return {
-          handled: true,
-          status: 'QUOTED_WAITING_CUSTOMER',
-          order,
-          customerMessage: neg.replyToCustomer,
-        };
-      }
+    // Post-quote phase has exactly three Rule Base tools, selected by Gemini's
+    // dedicated classifier. Once a payment link or Ops handover is issued, stop
+    // the bot from reopening the same flow or asking the customer again.
+    const postQuoteMode = order.shippingInfo?.postQuoteConversationMode || 'classify';
+    if (postQuoteMode === 'payment_link_sent' || postQuoteMode === 'ops_handover') {
+      return { handled: true, status: 'QUOTED_WAITING_CUSTOMER', order };
     }
 
+    const targetTier: PartnerTier = order.assignedPartner === 'CSDT' ? 'CSDT' : 'DCE';
+    const sess = order.zaloUserId ? zaloUserSessions.get(order.zaloUserId) : undefined;
+    const history = sess?.history || [];
     const quoteRes = await analyzeCustomerQuoteResponse({
       message: input.messageText,
       quotePartner: targetTier,
       form: orderToFormData(order),
+      history,
     });
 
-    if (quoteRes.decision === 'ACCEPT') {
-      await updateOrderWorkflow(order, {
-        workflowState: 'COLLECTING_RECIPIENT_PHONE',
-        status: 'accepted',
-      });
+    // Tool 1: one clear refusal applies a deterministic 10% discount.
+    if (quoteRes.decision === 'DECLINE' && !order.negotiationUsed) {
+      const currentPrice = Number(order.estimatedPrice || 0);
+      if (currentPrice > 0) {
+        const discountedPrice = Math.round(currentPrice * 0.9);
+        const customerMessage =
+          `Dạ em xin hỗ trợ anh/chị giảm 10% một lần ạ. ` +
+          `Giá sau điều chỉnh còn ${formatVnd(discountedPrice)}. Anh/chị xem mức giá này có phù hợp không ạ?`;
+        await updateOrderWorkflow(order, {
+          estimatedPrice: discountedPrice,
+          negotiationUsed: true,
+          shippingInfo: {
+            ...(order.shippingInfo || {}),
+            postQuoteConversationMode: 'classify',
+            postQuoteUnclearCount: 0,
+            originalQuoteVnd: currentPrice,
+            discountedQuoteVnd: discountedPrice,
+            quoteDiscountRate: 10,
+          },
+        });
+        return { handled: true, status: 'QUOTED_WAITING_CUSTOMER', order, customerMessage };
+      }
+    }
+
+    // Tool 2: acceptance sends the payment link; there is no extra phone/name step.
+    if (quoteRes.decision === 'ACCEPT' && Number(order.estimatedPrice || 0) > 0) {
+      const opsPhone = supplierState.dceOpsPhone || '0934691766';
       const customerMessage =
-        `Dạ em cảm ơn anh/chị đã xác nhận chốt đơn #${order.trackingCode}! ` +
-        `Để điều xe ngay, anh/chị cho em xin **Số điện thoại người nhận hàng** trước nhé ạ.`;
-      return {
-        handled: true,
-        status: 'COLLECTING_RECIPIENT_PHONE',
-        order,
-        customerMessage,
-      };
-    }
-
-    if (quoteRes.decision === 'DECLINE') {
+        `${buildPaymentLinkMessage(order.trackingCode, process.env.APP_URL || 'http://localhost:2700', order.estimatedPrice, false)}\n` +
+        `Nếu anh/chị có thắc mắc thêm, vui lòng liên hệ ${opsPhone} để được hỗ trợ làm rõ ạ.`;
       await updateOrderWorkflow(order, {
-        workflowState: 'CUSTOMER_DECLINED',
-        status: 'cancelled',
+        status: 'accepted',
+        paymentMethod: 'vietqr',
+        paymentStatus: 'pending',
+        shippingInfo: {
+          ...(order.shippingInfo || {}),
+          postQuoteConversationMode: 'payment_link_sent',
+          customerConfirmedQuoteAt: new Date().toISOString(),
+          paymentLinkSentAt: new Date().toISOString(),
+        },
       });
-      return {
-        handled: true,
-        status: 'CUSTOMER_DECLINED',
-        order,
-        customerMessage: quoteRes.reply_to_customer,
-      };
+      return { handled: true, status: 'QUOTED_WAITING_CUSTOMER', order, customerMessage };
     }
 
-    // ASK_INFO -> forward question to Partner while keeping QUOTED_WAITING_CUSTOMER
-    const partnerMsg = `❓ [KHÁCH HỎI THÊM ĐƠN #${order.trackingCode}]\nKhách hỏi: ${quoteRes.translated_to_staff || input.messageText}\nNhờ anh/chị giải đáp giúp em để khách chốt đơn ạ!`;
-    await dispatchMessageToPartner({
-      tier: targetTier,
-      trackingCode: order.trackingCode,
-      text: partnerMsg,
-      expectedState: 'QUOTED_WAITING_CUSTOMER',
-      skipZaloSend: input.skipZaloSend,
+    // Tool 3: unclear/question, a second refusal, or missing quote amount goes to DCE Ops.
+    const opsPhone = supplierState.dceOpsPhone || '0934691766';
+    const opsUserId = supplierState.dceOpsUserId;
+    const customerMessage =
+      `Dạ em đã ghi nhận phản hồi của anh/chị về đơn #${order.trackingCode}. ` +
+      `Để được hỗ trợ chính xác, anh/chị vui lòng liên hệ DCE Ops qua số ${opsPhone} ạ.`;
+    const opsMessage =
+      `🆘 [CẦN OPS HỖ TRỢ SAU BÁO GIÁ - #${order.trackingCode}]\n` +
+      `Khách: ${input.messageText}\n` +
+      `Giá hiện tại: ${order.estimatedPrice ? formatVnd(order.estimatedPrice) : 'Chưa có'}\n` +
+      `Phân loại Gemini: ${quoteRes.decision || 'UNCLEAR'}\n` +
+      `Tuyến: ${order.shippingInfo?.sender?.address || order.shippingInfo?.pickupAddress || 'Chưa có'} → ` +
+      `${order.shippingInfo?.receiver?.address || order.shippingInfo?.destinationAddress || 'Chưa có'}`;
+    let opsNotified = false;
+    if (!input.skipZaloSend && opsUserId) {
+      try {
+        const sendResult = await sendZaloOAReplyWithMeta(opsUserId, opsMessage);
+        opsNotified = sendResult.success;
+        if (!opsNotified) console.error(`[Quote response] Ops notification failed for order ${order.trackingCode}`);
+      } catch (error) {
+        console.error(`[Quote response] Ops notification failed for order ${order.trackingCode}:`, error);
+      }
+    }
+    await updateOrderWorkflow(order, {
+      shippingInfo: {
+        ...(order.shippingInfo || {}),
+        postQuoteConversationMode: opsNotified || input.skipZaloSend ? 'ops_handover' : 'ops_handover_pending',
+        postQuoteHandoverAt: new Date().toISOString(),
+        postQuoteHandoverReason: quoteRes.decision === 'DECLINE'
+          ? 'REJECTED_AFTER_ONE_TIME_DISCOUNT'
+          : quoteRes.decision === 'ACCEPT'
+            ? 'QUOTE_AMOUNT_MISSING'
+            : 'CUSTOMER_QUESTION_OR_UNCLEAR',
+        opsNotified,
+      },
     });
-
-    const customerMessage = `Dạ để em kiểm tra lại thông tin này với đội xe phụ trách đơn #${order.trackingCode} và báo lại anh/chị ngay nhé ạ!`;
-    return {
-      handled: true,
-      status: 'QUOTED_WAITING_CUSTOMER',
-      order,
-      customerMessage,
-      partnerMessage: partnerMsg,
-    };
+    if (!input.skipZaloSend && opsNotified && sess) {
+      sess.humanTakeover = true;
+      sess.humanTakeoverBy = 'DCE Ops';
+      sess.humanTakeoverAt = Date.now();
+      sess.idleFollowUpSent = true;
+    }
+    console.info(`[Quote response] Post-quote handover order=${order.trackingCode} intent=${quoteRes.decision || 'UNCLEAR'} ops_notified=${opsNotified}`);
+    return { handled: true, status: 'QUOTED_WAITING_CUSTOMER', order, customerMessage };
   }
 
   // Post-Quote 4-Step Collection

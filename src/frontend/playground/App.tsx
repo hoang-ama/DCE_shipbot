@@ -78,6 +78,24 @@ function createForwardedFormMessage(
   };
 }
 
+function findQuotedAmount(messages: ChatMessage[]): number | undefined {
+  const quoteMessage = [...messages].reverse().find((message) =>
+    message.sender === 'ai' && /báo giá|giá cước|VNĐ|VND|đồng/i.test(message.content)
+  );
+  if (!quoteMessage) return undefined;
+  const text = quoteMessage.content;
+  const grouped = text.match(/(\d{1,3}(?:[.\s,]\d{3})+)\s*(?:vnđ|vnd|đồng|đ)?/iu);
+  if (grouped) {
+    const amount = Number(grouped[1].replace(/\D/gu, ''));
+    if (amount >= 10_000) return amount;
+  }
+  const shorthand = text.match(/(\d+(?:[.,]\d+)?)\s*(triệu|tr|k)\b/iu);
+  if (!shorthand) return undefined;
+  const unit = shorthand[2].toLowerCase();
+  const amount = Number(shorthand[1].replace(',', '.')) * (unit === 'k' ? 1_000 : 1_000_000);
+  return Number.isFinite(amount) && amount >= 10_000 ? Math.round(amount) : undefined;
+}
+
 export default function App() {
   const [currentState, setCurrentState] = useState<AppState>('WAITING_DCE');
   const [formData, setFormData] = useState<OrderFormData>(SAMPLE_COMPLETED_FORM);
@@ -87,6 +105,8 @@ export default function App() {
   const [customerImages, setCustomerImages] = useState<AttachedImageItem[]>([]);
   const [quotePartner, setQuotePartner] = useState<'DCE' | 'CSDT' | null>(null);
   const [isPostQuoteFollowUp, setIsPostQuoteFollowUp] = useState<boolean>(false);
+  const [postQuoteMode, setPostQuoteMode] = useState<'classify' | 'qwen_clarification' | 'gemini_takeover'>('classify');
+  const [quoteRefusalHandled, setQuoteRefusalHandled] = useState<boolean>(false);
 
   const [chat1Messages, setChat1Messages] = useState<ChatMessage[]>(() =>
     createInitialChat1Messages(SAMPLE_COMPLETED_FORM, 'Hiện tại')
@@ -366,6 +386,9 @@ export default function App() {
       const activePartner: 'DCE' | 'CSDT' = quotePartner || 'DCE';
       const targetChatId = activePartner === 'DCE' ? 2 : 3;
       const setTargetMessages = activePartner === 'DCE' ? setChat2Messages : setChat3Messages;
+      const history = (historyOverride || chat1Messages).map((item) => ({
+        role: item.sender === 'customer' ? 'user' : 'model', content: item.content,
+      }));
 
       const res = await fetch('/api/chatbot/customer-quote-response', {
         method: 'POST',
@@ -374,12 +397,38 @@ export default function App() {
           message: text,
           quotePartner: activePartner,
           form: formData,
+          history,
+          forceGemini: postQuoteMode === 'gemini_takeover',
         }),
       });
 
       const data = await res.json();
       if (data.quota_exceeded) setIsQuotaLimited(true);
-      const decision: 'ACCEPT' | 'DECLINE' | 'ASK_INFO' = data.decision || 'ASK_INFO';
+      const decision: 'ACCEPT' | 'DECLINE' | 'UNCLEAR' = data.decision || 'UNCLEAR';
+
+      if (decision === 'DECLINE' && !quoteRefusalHandled) {
+        const currentQuote = findQuotedAmount(historyOverride || chat1Messages);
+        const discountOfferVnd = currentQuote ? Math.round(currentQuote * 0.9) : undefined;
+        const offerRes = await fetch('/api/chatbot/customer-quote-response', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: text, quotePartner: activePartner, form: formData, history,
+            forceGemini: true, discountOfferVnd,
+          }),
+        });
+        const offer = await offerRes.json();
+        const customerOfferMsg: ChatMessage = {
+          id: `c1-discount-${Date.now()}`, chatId: 1, sender: 'ai', senderName: 'AI CSKH',
+          content: offer.reply_to_customer || (discountOfferVnd
+            ? `Dạ em xin hỗ trợ giảm 10%, giá mới còn ${discountOfferVnd.toLocaleString('vi-VN')} VNĐ. Anh/chị xem mức này có phù hợp không ạ?`
+            : 'Dạ em đã ghi nhận ý kiến. Để em nhờ nhân viên kiểm tra và hỗ trợ thêm cho anh/chị ạ.'),
+          timestamp: getTimestamp(), badge: discountOfferVnd ? 'Giảm 10% · Gemini tiếp quản' : 'Gemini tiếp quản',
+        };
+        setChat1Messages((prev) => [...prev, customerOfferMsg]);
+        setQuoteRefusalHandled(true);
+        setPostQuoteMode('gemini_takeover');
+        return;
+      }
 
       if (decision === 'ACCEPT') {
         const partnerConfirmMsg: ChatMessage = {
@@ -406,6 +455,7 @@ export default function App() {
         setChat1Messages((prev) => [...prev, askRecipientPhoneMsg]);
 
         setIsPostQuoteFollowUp(false);
+        setPostQuoteMode('classify');
         setCurrentState('COLLECTING_RECIPIENT_PHONE');
       } else if (decision === 'DECLINE') {
         const customerDeclineMsg: ChatMessage = {
@@ -413,7 +463,7 @@ export default function App() {
           chatId: 1,
           sender: 'ai',
           senderName: 'AI CSKH',
-          content: 'Dạ anh/chị cần em hỗ trợ gì thêm thì cứ nhắn em ạ.',
+          content: data.reply_to_customer || 'Dạ em đã ghi nhận ý kiến của anh/chị ạ.',
           timestamp: getTimestamp(),
           badge: 'Khách từ chối',
         };
@@ -422,25 +472,44 @@ export default function App() {
         setIsPostQuoteFollowUp(false);
         setCurrentState('CUSTOMER_DECLINED');
       } else {
-        // ASK_INFO: chỉ forward câu hỏi sang đối tác, chờ đối tác trả lời rồi mới phản hồi khách
-        const translated = data.translated_to_staff || text;
-        const firstImg = extraImagesToForward[0];
-        const partnerQuestionMsg: ChatMessage = {
-          id: `c${targetChatId}-postq-${Date.now()}`,
-          chatId: targetChatId,
-          sender: 'ai',
-          senderName: 'AI CSKH',
-          content: `${translated}\n\nAnh/chị phản hồi giúp em ạ.`,
-          originalContent: translated !== text ? text : undefined,
-          imageUrl: firstImg?.imageUrl,
-          imageName: firstImg?.imageName,
-          timestamp: getTimestamp(),
-          badge: 'Khách hỏi thêm',
-        };
-        setTargetMessages((prev) => [...prev, partnerQuestionMsg]);
-
-        setIsPostQuoteFollowUp(true);
-        setCurrentState(activePartner === 'DCE' ? 'WAITING_DCE' : 'WAITING_CSDT');
+        if (postQuoteMode !== 'gemini_takeover' && postQuoteMode !== 'qwen_clarification') {
+          try {
+            const clarifyRes = await fetch('/api/chatbot/customer-quote-clarification', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ message: text, quotePartner: activePartner, form: formData, history }),
+            });
+            if (!clarifyRes.ok) throw new Error(`Qwen clarification HTTP ${clarifyRes.status}`);
+            const clarification = await clarifyRes.json();
+            setChat1Messages((prev) => [...prev, {
+              id: `c1-quote-clarify-${Date.now()}`, chatId: 1, sender: 'ai', senderName: 'AI CSKH',
+              content: clarification.reply || 'Anh/chị muốn chốt theo mức báo giá này, cần hỏi thêm điều gì hay không tiếp tục ạ?',
+              timestamp: getTimestamp(), badge: 'Qwen · Làm rõ phản hồi',
+            }]);
+            setPostQuoteMode('qwen_clarification');
+          } catch {
+            const takeover = await (await fetch('/api/chatbot/customer-quote-response', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ message: text, quotePartner: activePartner, form: formData, history, forceGemini: true }),
+            })).json();
+            setChat1Messages((prev) => [...prev, {
+              id: `c1-gemini-takeover-${Date.now()}`, chatId: 1, sender: 'ai', senderName: 'AI CSKH',
+              content: takeover.reply_to_customer || 'Dạ em đã ghi nhận câu hỏi. Em sẽ nhờ nhân viên kiểm tra và phản hồi anh/chị ạ.',
+              timestamp: getTimestamp(), badge: 'Gemini tiếp quản',
+            }]);
+            setPostQuoteMode('gemini_takeover');
+          }
+        } else {
+          const takeover = postQuoteMode === 'gemini_takeover' ? data : await (await fetch('/api/chatbot/customer-quote-response', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: text, quotePartner: activePartner, form: formData, history, forceGemini: true }),
+          })).json();
+          setChat1Messages((prev) => [...prev, {
+            id: `c1-gemini-takeover-${Date.now()}`, chatId: 1, sender: 'ai', senderName: 'AI CSKH',
+            content: takeover.reply_to_customer || 'Dạ em đã ghi nhận câu hỏi. Em sẽ nhờ nhân viên kiểm tra và phản hồi anh/chị ạ.',
+            timestamp: getTimestamp(), badge: 'Gemini tiếp quản',
+          }]);
+          setPostQuoteMode('gemini_takeover');
+        }
       }
     }
 
@@ -856,6 +925,8 @@ export default function App() {
 
       setQuotePartner(staffType);
       setIsPostQuoteFollowUp(false);
+      setPostQuoteMode('classify');
+      setQuoteRefusalHandled(false);
       setCurrentState('QUOTED_WAITING_CUSTOMER');
     } else if (intent === 'NEED_MORE_INFO') {
       const aiStaffMsg: ChatMessage = {

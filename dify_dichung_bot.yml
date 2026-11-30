@@ -3,14 +3,14 @@ app:
   icon: "📦"
   icon_background: "#EFF6FF"
   mode: "chat"
-  name: "Đi Chung Express - AI CSKH Vận Chuyển (Gemini 3.8 Flash)"
+  name: "Đi Chung Express - AI CSKH Vận Chuyển (Gemini 2.5 Flash Lite)"
   use_icon_as_answer_icon: true
 kind: "app"
 version: "0.1.7"
 model_config:
   model:
     provider: "google"
-    name: "gemini-3.8-flash"
+    name: "gemini-2.5-flash-lite"
     mode: "chat"
     completion_params:
       temperature: 0.1

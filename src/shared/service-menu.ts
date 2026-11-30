@@ -14,6 +14,10 @@ export type ServiceDraft={
  confirmationStatus?:'awaiting_confirmation'|'quote_pending'|'customer_confirmed';
  quoteStatus?:'pending'|'quoted';
  quoteAmountVnd?:number;
+ quoteOriginalAmountVnd?:number;
+ quoteDiscountApplied?:boolean;
+ quoteDiscountRate?:10;
+ quoteDiscountedAt?:string;
  quoteMarkedAt?:string;
  quoteMarkedBy?:string;
  afterQuotePromptSent?:boolean;

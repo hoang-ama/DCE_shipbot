@@ -170,7 +170,7 @@ function ruleConfirmation(message: string): ConfirmationDecision {
   if (/^(?:(?:da|vang|uh|um)\s+)?(?:dung(?: roi)?|chinh xac|chuan(?: roi)?|xac nhan|em xac nhan|anh xac nhan|chi xac nhan|dong y|ok|oke|okay|yes|confirm)(?:\s+(?:nhe|a|em|roi))?$/u.test(text)) return 'confirm';
   return 'unclear';
 }
-async function qwenConfirmation(message: string, setup: BookingSetup, timeoutMs = 90_000) {
+async function qwenConfirmation(message: string, setup: BookingSetup, timeoutMs = 60_000) {
   const system = `Khách vừa xem bản tóm tắt thông tin ${SERVICE_LABELS[setup.service]}. Chỉ phân loại tin nhắn mới nhất là khách xác nhận bản tóm tắt (confirm), từ chối/chưa đúng (reject), hay chưa rõ (unclear). Nếu khách hỏi thêm hoặc nói nội dung không thể hiện rõ đồng ý/từ chối thì chọn unclear. Không trích xuất trường, không trả lời khách. Chỉ trả JSON {"decision":"confirm|reject|unclear"}.`;
   const result = await callPassengerQwen(system, {
     latestMessage: message,
@@ -307,7 +307,7 @@ async function geminiFinalReview(setup: BookingSetup, message: string, history: 
   return call(system, { latestMessage: message, recentHistory: recentHistory(history, message).slice(-7), completeFields: fields }, schema);
 }
 
-export async function bookingStep(setup: BookingSetup, message: string, history: any[], current: any, call: ModelCall, trace: (step: AITraceStep) => void, qwenTimeoutMs = 90_000) {
+export async function bookingStep(setup: BookingSetup, message: string, history: any[], current: any, call: ModelCall, trace: (step: AITraceStep) => void, qwenTimeoutMs = 60_000) {
   const info = baseInfo(current);
   const previousFields = { ...(info.serviceDraft?.fields || {}) } as Record<string, string>;
   const fields: Record<string, string> = {};
@@ -320,8 +320,8 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
   // Contact details are ineligible until Ops has explicitly marked the quote as sent.
   const eligibleFields = setup.fields.filter((field) => !field.afterQuote || quoteCompleted);
   const required = eligibleFields.filter((field) => !field.optional);
-  let patch: Record<string, unknown> = ruleExtractText(message, setup, history, fields);
-  const rulePatch = { ...patch };
+  const rulePatch: Record<string, string> = ruleExtractText(message, setup, history, fields);
+  let patch: Record<string, unknown> = { ...rulePatch };
   let clearFields: string[] = [];
   let qwenFailed = false;
   let source: 'rule' | 'qwen' | 'gemini' | 'rule_fallback' = 'rule';
@@ -436,7 +436,7 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
     if (setup.geminiPrimary) {
       qwenFailed = true;
       trace({ node: `${setup.service}_qwen_extract`, status: 'skip', reason: 'GEMINI_PRIMARY_SERVICE' });
-    } else if (Object.keys(rulePatch).length) {
+    } else if (Object.keys(rulePatch).length && setup.service !== 'ride') {
       patch = { ...rulePatch };
       trace({ node: `${setup.service}_qwen_extract`, status: 'skip', reason: 'RULE_EXTRACTION_SUCCEEDED', detail: { ruleFields: Object.keys(rulePatch) } });
     } else {
@@ -474,7 +474,17 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
           clearFields.includes(field.key) || Object.prototype.hasOwnProperty.call(patch, field.key) && (patch[field.key] === null || patch[field.key] === '')
         ));
         const invalidationNotGrounded = suspiciousLoss.some((field) => !isExplicitClear(message, field));
-        const noUsefulExtraction = !Object.keys(patch).some((key) => patch[key] !== null && patch[key] !== '') && clearFields.length === 0;
+        // Ride always asks Qwen to independently extract the latest passenger message,
+        // even when deterministic rules found something. If Qwen has no grounded,
+        // type-safe extraction, continue to Gemini as the fallback (like Express).
+        const qwenHasUsefulRideExtraction = setup.service === 'ride' && Object.entries(extracted.fields).some(([key, value]) => {
+          const field = setup.fields.find((item) => item.key === key);
+          const safe = field && safeField(field, value);
+          return Boolean(field && safe && isGrounded(message, safe, field));
+        });
+        const noUsefulExtraction = setup.service === 'ride'
+          ? !qwenHasUsefulRideExtraction && clearFields.length === 0
+          : !Object.keys(patch).some((key) => patch[key] !== null && patch[key] !== '') && clearFields.length === 0;
         if (suspiciousLoss.length && invalidationNotGrounded) {
           trace({ node: `${setup.service}_qwen_loss_guard`, status: 'info', reason: 'GEMINI_CONFIRM_REQUIRED_FOR_FIELD_REMOVAL', detail: { fields: suspiciousLoss.map((field) => field.key) } });
           clearFields = suspiciousLoss.map((field) => field.key);
@@ -490,8 +500,9 @@ export async function bookingStep(setup: BookingSetup, message: string, history:
     if (qwenFailed || clearFields.length || setup.geminiPrimary) {
       const started = Date.now();
       try {
-        const askableFields = setup.flexible ? setup.fields : required.filter((field) => !fields[field.key]).slice(0, 2);
-        const result = await geminiExtract(setup, message, history, fields, askableFields, call);
+        const modelFields = setup.service === 'ride' ? { ...fields, ...rulePatch } : fields;
+        const askableFields = setup.flexible ? setup.fields : required.filter((field) => !modelFields[field.key]).slice(0, 2);
+        const result = await geminiExtract(setup, message, history, modelFields, askableFields, call);
         if (!result.value || typeof result.value.fields !== 'object' || !result.value.fields || Array.isArray(result.value.fields) || !Array.isArray(result.value.clearFields) || typeof result.value.reply !== 'string') throw new Error('GEMINI_EXTRACTION_SCHEMA');
         if (setup.service === 'tour' && !result.value.reply.trim()) throw new Error('GEMINI_TOUR_EMPTY_REPLY');
         const geminiPatch = result.value.fields as Record<string, unknown>;

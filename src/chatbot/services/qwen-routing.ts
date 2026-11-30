@@ -41,8 +41,8 @@ export function getQwenEndpoint(target: QwenTarget = activeTarget): QwenEndpoint
 }
 
 export function getQwenTimeout(requestedMs: number): number {
-  // Local inference gets the requested 90-second end-to-end window. VPS behavior stays as configured.
-  return activeTarget === 'local' ? 90_000 : requestedMs;
+  // Local and VPS inference use the same end-to-end deadline.
+  return requestedMs;
 }
 
 export async function checkQwenEndpoint(target: QwenTarget) {

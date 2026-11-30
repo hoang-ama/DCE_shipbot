@@ -11,7 +11,7 @@
 | :--- | :--- | :--- |
 | **Backend** | **Node.js v22+ + Express + TypeScript (`tsx`)** | File chính: `server.ts`. Chạy mặc định tại `HOST=0.0.0.0`, `PORT=2700`, triển khai Docker sau Reverse Proxy (`https://ai.dichung.vn`). |
 | **Frontend** | **React 19 + TypeScript + Vite 8 + Tailwind CSS v4** | Thư mục `src/frontend/`. Build đa trang: `index.html` (Web CRM & Ops), `playground.html` (Simulator 3 kênh), `dichung.html`. |
-| **AI & Multi-Agent** | **Google Gemini (`@google/genai`) + Rule Engine** | `gemini-3.8-flash`, `gemini-3.1-flash-lite`, `gemini-3.5-transcribe` kèm rule fallback offline khi thiếu `GEMINI_API_KEY`. |
+| **AI & Multi-Agent** | **Google Gemini (`@google/genai`) + Rule Engine** | `gemini-2.5-flash-lite`, `gemini-2.5-flash`, `gemini-3.5-transcribe` kèm rule fallback offline khi thiếu `GEMINI_API_KEY`. |
 | **Database** | **PostgreSQL (`pg` Pool)** | Migration tại `src/database/migrations/001_express.sql`, tự động khôi phục khi boot trong `src/database/bootstrap.ts`. |
 | **Kênh & Điều phối** | **Zalo OA OpenAPI v4 + Asterisk VoIP + VietQR** | PKCE OAuth (`refresh` trước hạn 18h), Phiên 24h cố định, Quote-Reply đa đơn (`order_dispatch_threads`), bảo mật tùy chọn `ADMIN_PASSCODE`. |
 

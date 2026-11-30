@@ -33,7 +33,7 @@ import { inMemoryOrders } from './src/modules/booking/state';
 import { completeOrderPaymentAndDispatch } from './src/modules/payment/dispatch';
 import { paymentState } from './src/modules/payment/state';
 import { supplierState } from './src/modules/supplier/state';
-import { sendZaloOAReply } from './src/modules/zalo/sender';
+import { sendZaloOAReply, sendZaloOAReplyWithMeta } from './src/modules/zalo/sender';
 import { getLinkedZaloIds, linkZaloIds } from './src/modules/zalo/outbound-tracking';
 import { handleOAIntervention } from './src/modules/handover/service';
 import { handleSupplierCommand } from './src/modules/supplier/commands';
@@ -92,7 +92,7 @@ function pruneChatJobs() {
   for (const [requestId, jobId] of chatRequestJobs) if (!chatJobs.has(jobId)) chatRequestJobs.delete(requestId);
 }
 
-function startChatJob(job: ChatJob, rawMessage: string, history: any[], currentInfo: any, debug: boolean) {
+function startChatJob(job: ChatJob, rawMessage: string, history: any[], currentInfo: any, debug: boolean, channel: 'web' | 'zalo') {
   const started = Date.now();
   const timer = setTimeout(() => {
     if (job.status !== 'running') return;
@@ -106,6 +106,7 @@ function startChatJob(job: ChatJob, rawMessage: string, history: any[], currentI
   void (async () => {
     const result = await processChatPipeline(rawMessage, history, currentInfo, {
       debug,
+      channel,
       qwenDeadlineAt: started + CHAT_JOB_TIMEOUT_MS,
     });
     if (job.status !== 'running') return;
@@ -131,6 +132,7 @@ function startChatJob(job: ChatJob, rawMessage: string, history: any[], currentI
 // Server-side work continues if the browser closes a polling request.
 function enqueueChatJob(req: Request, res: Response) {
   const { message: rawMessage, history = [], currentInfo = {} } = req.body || {};
+  const channel: 'web' | 'zalo' = req.body?.channel === 'zalo' ? 'zalo' : 'web';
   if (!rawMessage || typeof rawMessage !== 'string') return res.status(400).json({ error: 'Message is required' });
 
   pruneChatJobs();
@@ -156,7 +158,7 @@ function enqueueChatJob(req: Request, res: Response) {
   const sameOrigin = origin ? expectedOrigins.includes(origin) : req.get('sec-fetch-site') === 'same-origin';
   const debug = loopback && expectedHosts.includes(req.get('host') || '') && sameOrigin && req.get('sec-fetch-site') !== 'cross-site';
   console.info(`[CHAT JOB] id=${job.id} request_id=${requestId} started deadline_ms=${CHAT_JOB_TIMEOUT_MS}`);
-  startChatJob(job, rawMessage, Array.isArray(history) ? history : [], currentInfo, debug);
+  startChatJob(job, rawMessage, Array.isArray(history) ? history : [], currentInfo, debug, channel);
   return res.status(202).json({ jobId: job.id, status: 'running', timeoutMs: CHAT_JOB_TIMEOUT_MS });
 }
 
@@ -392,6 +394,33 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
         session.currentInfo,
         true, // CRM's internal AI trace viewer needs sanitized node payloads.
       );
+
+      if (result.handoverToOps) {
+        const opsUserId = supplierState.dceOpsUserId;
+        let opsNotified = false;
+        if (opsUserId) {
+          try {
+            const info = result.shippingInfo || session.currentInfo || {};
+            const opsMessage =
+              `🆘 [CẦN OPS HỖ TRỢ SAU BÁO GIÁ]\n` +
+              `Khách Zalo: ${userId}\n` +
+              `Phản hồi: ${userText}\n` +
+              `Giá hiện tại: ${info.serviceDraft?.quoteAmountVnd ? formatVnd(info.serviceDraft.quoteAmountVnd) : 'Chưa có'}\n` +
+              `Đơn/tuyến: ${info.trackingCode || 'Chưa có mã'} | ${info.sender?.address || 'Chưa có điểm lấy'} → ${info.receiver?.address || 'Chưa có điểm giao'}`;
+            const sent = await sendZaloOAReplyWithMeta(opsUserId, opsMessage);
+            opsNotified = sent.success;
+          } catch (error) {
+            console.error(`[Zalo OA] Could not notify Ops for customer ${userId}:`, error);
+          }
+        }
+        if (opsNotified) {
+          session.humanTakeover = true;
+          session.humanTakeoverBy = 'DCE Ops';
+          session.humanTakeoverAt = Date.now();
+          session.idleFollowUpSent = true;
+        }
+        console.info(`[Zalo OA] Post-quote handover customer=${userId} ops_notified=${opsNotified}`);
+      }
 
       if (result.suppressed) {
         session.history.push({ role: 'user', content: userText });

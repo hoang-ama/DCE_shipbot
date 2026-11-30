@@ -1,7 +1,7 @@
 import { chatbotAI } from '../../config/chatbot-ai';
 import type { AITraceStep, LegacyAITrace } from '../../shared/types';
 import { contextHistory } from '../memory';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import { ORDER_CONFIRMATION_CLOSING_PHRASE, checkHasWardCommune, chooseNextQuestionKey, cleanAddressText, cleanResponseText, countKeyAsksInHistory, detectCargoCategory, detectDeliveryTime, evaluateCompleteness, formatOrderConfirmationForm, generateNaturalVietnameseReply, generateTrackingCode, isCustomerConfirmation, isGenericCargoWord, isNotValidAddress, normalizeForDedup, reverseGeocodeAddress, smartExtractVietnamese } from '../extraction/express';
 import { geminiState } from '../models/gemini';
 import { SYSTEM_INSTRUCTION } from '../prompts/express';
@@ -293,14 +293,12 @@ NHIỆM VỤ CỦA CSKH ĐI CHUNG:
       );
 
       const geminiPromise = geminiState.ai.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-3.1-flash-lite',
         contents: prompt,
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,
           temperature: 0.1,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
+          thinkingConfig: { thinkingBudget: 0 },
           responseMimeType: 'application/json',
           responseSchema: RESPONSE_SCHEMA,
         },

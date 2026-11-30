@@ -33,7 +33,7 @@ router.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     hasApiKey: !!process.env.GEMINI_API_KEY,
-    model: 'gemini-3.8-flash',
+    model: 'gemini-3.1-flash-lite',
     authRequired: Boolean(adminPasscode),
   });
 });
