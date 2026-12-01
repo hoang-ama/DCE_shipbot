@@ -303,7 +303,7 @@ async function collectExpressPaymentDetails(message:string,history:any[],info:an
  const senderPhone=cleanPhoneNumber(String(oldFields.senderPhone||info.sender?.phone||oldFields.customerPhone||info.customerPhone||''));
  const existingCustomerPhone=isValidVNPhone(senderPhone)?senderPhone:'';
  const existingReceiverPhone=cleanPhoneNumber(String(oldFields.receiverPhone||info.receiver?.phone||''));
- const fields={...oldFields,senderPhone:existingCustomerPhone,customerPhone:existingCustomerPhone,receiverPhone:isValidVNPhone(existingReceiverPhone)?existingReceiverPhone:''};
+ const fields:Record<string,string>={...oldFields,senderPhone:existingCustomerPhone,customerPhone:existingCustomerPhone,receiverPhone:isValidVNPhone(existingReceiverPhone)?existingReceiverPhone:''};
  const started=Date.now();let g:any;
  try{
   g=await call(PAYMENT_DETAILS_SYSTEM,{message,history:recentHistory(history,message).slice(-7),currentInfo:{customerName:oldFields.customerName||'',senderPhone:existingCustomerPhone,receiverPhone:fields.receiverPhone,paymentMethod:oldDraft.paymentMethod||'',quoteAmountVnd:Number(oldDraft.quoteAmountVnd||info.estimatedPrice||0),trackingCode:oldDraft.trackingCode||info.trackingCode||''}},paymentDetailsSchema);
