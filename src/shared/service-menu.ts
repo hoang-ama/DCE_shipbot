@@ -21,4 +21,7 @@ export type ServiceDraft={
  quoteMarkedAt?:string;
  quoteMarkedBy?:string;
  afterQuotePromptSent?:boolean;
+ paymentCollectionStatus?:'collecting'|'complete'|'needs_staff';
+ paymentMethod?:'vietqr'|'cash';
+ paymentStatus?:'unpaid'|'pending'|'cod_pending'|'needs_staff';
 };

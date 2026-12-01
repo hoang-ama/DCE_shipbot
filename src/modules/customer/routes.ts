@@ -7,6 +7,7 @@ import { ensureActiveChatSession, saveSessionsCache } from '../conversation/serv
 import { recordCrmInteraction } from './service';
 import { logZaloEvent } from '../zalo/events';
 import { getLinkedZaloIds } from '../zalo/outbound-tracking';
+import { clearHumanPause, HUMAN_PAUSE_MS, setHumanPauseUntil } from '../handover/pause';
 
 export const router = Router();
 
@@ -236,8 +237,10 @@ router.post('/api/crm/customers/:userId/send', async (req: Request, res: Respons
       agentName || 'Tư vấn viên (Web)',
       session.sessionId
     );
+    const pauseUntil = Date.now() + HUMAN_PAUSE_MS;
+    await setHumanPauseUntil(linkedIds, pauseUntil);
 
-    return res.json({ success: true, humanTakeover: true, sessionId: session.sessionId, message: 'Đã gửi tin nhắn và tạm dừng AI để tư vấn viên tiếp quản!' });
+    return res.json({ success: true, humanTakeover: true, humanPauseUntil: new Date(pauseUntil).toISOString(), sessionId: session.sessionId, message: 'Đã gửi tin nhắn và tạm dừng AI 30 phút kể từ hoạt động gần nhất!' });
   } else {
     return res.status(500).json({ success: false, error: 'Không thể gửi tin nhắn qua Zalo OA. Kiểm tra Access Token!' });
   }
@@ -254,12 +257,11 @@ router.post('/api/crm/customers/:userId/ai-toggle', async (req: Request, res: Re
   saveSessionsCache();
 
   const linkedIds = getLinkedZaloIds(userId);
-  for (const id of linkedIds) {
-    const cust = inMemoryCustomers.get(id);
-    if (cust) cust.human_takeover = paused;
-  }
-  if (databaseState.dbPool) {
-    databaseState.dbPool.query(`UPDATE crm_customers SET human_takeover = $1 WHERE user_id = ANY($2::text[])`, [paused, linkedIds]).catch(() => {});
+  if (paused) {
+    const pauseUntil = Date.now() + HUMAN_PAUSE_MS;
+    await setHumanPauseUntil(linkedIds, pauseUntil);
+  } else {
+    await clearHumanPause(linkedIds);
   }
 
   logZaloEvent('token_update', `[CRM] ${paused ? 'Đã tạm dừng AI (Handover)' : 'Đã bật lại Bot AI'} cho khách ${userId} (Session ${session.sessionId})`);

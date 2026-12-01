@@ -9,6 +9,7 @@ import type { AITrace,AITraceStep,AITraceSource } from '../../shared/types';
 import { evaluateCompleteness } from '../extraction/express';
 import { chatbotAI } from '../../config/chatbot-ai';
 import { callPassengerQwen, parsePassengerQwenJson } from '../../../chatbot/passenger-transport/qwen-client';
+import { supplierState } from '../../modules/supplier/state';
 const groups=Object.keys(GROUP_LABELS) as MainVertical[];
 const setups={ride:rideSetup,rent:rentSetup,truck:truckSetup,tour:tourSetup};
 const fold=(s:string)=>s.toLocaleLowerCase('vi').normalize('NFD').replace(/[\u0300-\u036f]/gu,'').replace(/đ/gu,'d').replace(/[.!?,;:]+/gu,' ').replace(/\s+/gu,' ').trim();
@@ -38,7 +39,57 @@ async function classifySelectionWithGemini(message:string,group:MainVertical|und
 }
 const initialQuestion:Record<SubVertical,string>={ride:'Anh/chị muốn đón xe ở đâu ạ?',rent:'Anh/chị muốn đón xe tại đâu ạ?',express:'Anh/chị cho em xin địa chỉ hoặc điểm lấy hàng cụ thể nhé.',truck:'Anh/chị muốn lấy hàng tại địa chỉ nào ạ?',tour:'Anh/chị đang quan tâm tour hoặc khách sạn ở đâu ạ?'};
 const legacyShipment=(i:any)=>Boolean(i.sender?.address||i.receiver?.address||i.cargo?.name||i.deliveryTime||i.isConfirmed||i.trackingCode);
-export async function routeConversation(message:string,history:any[]=[],current:any={},options:{debug?:boolean;call?:ModelCall;channel?:'web'|'zalo';qwenDeadlineAt?:number}={}): Promise<any> {
+type RouteOptions={debug?:boolean;call?:ModelCall;channel?:'web'|'zalo';qwenDeadlineAt?:number};
+const vietnameseWords=new Set('anh chi em toi minh ban muon gui hang lay giao don dia chi diem o dau nao gi giay ho so thu phuong quan duong tinh thanh pho hn hcm ha noi ngay mai hom nay luc bao nhieu so dien thoai xin cho giup voi duoc khong ko co la cua tu den tai ve nhe nha da'.split(' '));
+const needsZaloLanguageNormalization=(message:string,history:any[])=>{
+ const input=/\p{L}/u.test(message)?message:[...history].reverse().find((item:any)=>['user','customer'].includes(String(item?.role||item?.sender||'').toLowerCase())&&/\p{L}/u.test(String(item?.content||item?.text||'')))?.content||message;
+ const clean=String(input).toLocaleLowerCase('vi').normalize('NFD').replace(/[\u0300-\u036f]/gu,'').replace(/đ/gu,'d');
+ const tokens=clean.match(/[\p{L}]+/gu)||[];
+ if(!tokens.length)return false;
+ const vietnameseScore=tokens.filter((token)=>vietnameseWords.has(token)).length;
+ const hasDistinctVietnameseLetters=/[ăâđêôơưĂÂĐÊÔƠƯ]/u.test(String(input));
+ const hasVietnameseToneMarks=/[áàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵÁÀẢÃẠẮẰẲẴẶẤẦẨẪẬÉÈẺẼẸẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌỐỒỔỖỘỚỜỞỠỢÚÙỦŨỤỨỪỬỮỰÝỲỶỸỴ]/u.test(String(input));
+ const isVietnamese=hasDistinctVietnameseLetters||vietnameseScore>=2;
+ return !isVietnamese||!hasVietnameseToneMarks;
+};
+const zaloLocaleSchema={type:Type.OBJECT,required:['reply','fields'],properties:{reply:{type:Type.STRING},fields:{type:Type.OBJECT,properties:{pickup:{type:Type.STRING},destination:{type:Type.STRING},cargoName:{type:Type.STRING},cargoItemNames:{type:Type.ARRAY,items:{type:Type.STRING}},deliveryTime:{type:Type.STRING},notes:{type:Type.STRING}}}}};
+async function normalizeZaloExpressLanguage(message:string,history:any[],result:any,call:ModelCall){
+ const reply=String(result?.reply||'');
+ if(!reply.trim()||result?.suppressed||!needsZaloLanguageNormalization(message,history))return result;
+ const info=result.shippingInfo||{};const cargo=info.cargo||{};const items=Array.isArray(cargo.items)?cargo.items:[];
+ const started=Date.now();
+ try{
+  const localized=await call(`Bạn là lớp bản địa hóa cuối cho hội thoại Zalo. Xác định ngôn ngữ khách từ tin nhắn mới nhất; nếu tin mới chỉ có số/emoji thì dùng tin khách gần nhất có chữ. Viết reply bằng đúng ngôn ngữ đó; nếu là tiếng Việt không dấu, khôi phục dấu tiếng Việt tự nhiên. Không thêm thông tin, lời hứa, chính sách, câu hỏi hoặc dữ kiện mới. Giữ nguyên chính xác số điện thoại, số tiền, số đo, ngày giờ, mã đơn, URL và nội dung link.\n\nChuẩn hóa các trường đã có sang tiếng Việt: dịch mô tả hàng hóa, ghi chú và thời gian sang tiếng Việt; khôi phục dấu tiếng Việt không dấu khi rõ nghĩa. Giữ nguyên tên người, tên riêng và địa chỉ/địa danh chính thức; chỉ thêm dấu cho địa danh Việt Nam khi chắc chắn, tuyệt đối không dịch hoặc tự sửa địa chỉ nước ngoài. Không tạo giá trị cho trường đang trống.\n\nChỉ trả JSON theo schema.`,{
+   latestCustomerMessage:message,
+   recentCustomerMessages:history.filter((item:any)=>['user','customer'].includes(String(item?.role||item?.sender||'').toLowerCase())).slice(-4).map((item:any)=>String(item?.content||item?.text||'')),
+   reply,
+   fields:{pickup:String(info.sender?.address||''),destination:String(info.receiver?.address||''),cargoName:String(cargo.name||''),cargoItemNames:items.map((item:any)=>String(item?.name||'')),deliveryTime:String(info.deliveryTime||''),notes:String(cargo.specialNotes||'')},
+  },zaloLocaleSchema);
+  const text=typeof localized.value?.reply==='string'?localized.value.reply.trim():'';
+  if(!text)throw new Error('ZALO_LANGUAGE_REPLY_EMPTY');
+  const f=localized.value?.fields||{};const nextInfo={...info};
+  const nonempty=(value:unknown)=>typeof value==='string'&&value.trim().length>0;
+  const nextCargo={...cargo};
+  if(nonempty(f.cargoName)&&cargo.name)nextCargo.name=f.cargoName.trim();
+  if(nonempty(f.notes)&&cargo.specialNotes)nextCargo.specialNotes=f.notes.trim();
+  if(Array.isArray(f.cargoItemNames)&&f.cargoItemNames.length===items.length){nextCargo.items=items.map((item:any,index:number)=>({...item,name:nonempty(f.cargoItemNames[index])?f.cargoItemNames[index].trim():item.name}));if(!nonempty(f.cargoName)&&cargo.name)nextCargo.name=nextCargo.items.map((item:any)=>item.name).join(' và ');}
+  if(cargo.name||items.length||cargo.specialNotes)nextInfo.cargo=nextCargo;
+  if(nonempty(f.deliveryTime)&&info.deliveryTime)nextInfo.deliveryTime=f.deliveryTime.trim();
+  if(nonempty(f.pickup)&&info.sender?.address)nextInfo.sender={...info.sender,address:f.pickup.trim()};
+  if(nonempty(f.destination)&&info.receiver?.address)nextInfo.receiver={...info.receiver,address:f.destination.trim()};
+  nextInfo.nextQuestion=text;
+  const aiTrace=result.aiTrace||{};const traceSteps=Array.isArray(aiTrace.steps)?aiTrace.steps:[];
+  traceSteps.push({node:'zalo_language_normalization',status:'ok',reason:'REPLY_MATCHED_CUSTOMER_LANGUAGE_FIELDS_NORMALIZED_VI',elapsedMs:Date.now()-started,detail:{model:localized.detail?.model,languageChosenBy:'latest_customer_message'}});
+  const finalStep=[...traceSteps].reverse().find((step:any)=>step.node==='final');
+  if(finalStep?.detail){finalStep.detail={...finalStep.detail,reply:text,shippingInfo:nextInfo};}
+  return {...result,reply:text,shippingInfo:nextInfo,aiTrace:{...aiTrace,source:'gemini',elapsedMs:(Number(aiTrace.elapsedMs)||0)+Date.now()-started,steps:traceSteps}};
+ }catch(error){
+  const aiTrace=result.aiTrace||{};const traceSteps=Array.isArray(aiTrace.steps)?aiTrace.steps:[];
+  traceSteps.push({node:'zalo_language_normalization',status:'error',reason:'LANGUAGE_NORMALIZATION_FAILED',elapsedMs:Date.now()-started,detail:errorDetail(error)});
+  return {...result,aiTrace:{...aiTrace,elapsedMs:(Number(aiTrace.elapsedMs)||0)+Date.now()-started,steps:traceSteps}};
+ }
+}
+async function routeConversationCore(message:string,history:any[]=[],current:any={},options:RouteOptions={}): Promise<any> {
  const start=Date.now(),steps:AITraceStep[]=[];const call=options.call||callGemini;history=Array.isArray(history)?history:[];let resetIndex=-1;for(let i=history.length-1;i>=0;i--){const h=history[i];if(h&&(h.role||h.sender)==='user'&&/^(?:đổi dịch vụ|chọn lại dịch vụ|menu|tạo đơn mới|đơn mới|reset)$/iu.test(String(h.content||h.text||'').trim())){resetIndex=i;break;}}if(resetIndex>=0)history=history.slice(resetIndex+1);current=baseInfo(current);message=String(message||'').trim();
  // Trace payloads are sanitized before they can be returned or persisted. Keep them
  // available in production too, so the CRM AI trace has the same diagnostics as local.
@@ -147,6 +198,21 @@ export async function routeConversation(message:string,history:any[]=[],current:
  else if(service==='truck')result=await truckStep(message,history,current,call,trace,qwenTimeoutMs);
  else result=await tourStep(message,history,current,call,trace,qwenTimeoutMs);
  const source=steps.some(t=>t.node==='address_enrichment'&&t.reason==='DCE_GEMINI_INFERRED')?'gemini':result.source;
- const response=done(result.reply,{...result.shippingInfo,mainVertical:group,subVertical:service},result.quickReplies,source,'SERVICE_RESPONSE');
+ let reply=String(result.reply||'');
+ // Keep unsupported Express replies actionable in both the real Zalo route and
+ // the web simulators, even when the response came from a generic/model fallback.
+ const opsPhone=supplierState.dceOpsPhone||'0934691766';
+ const isExpressSupportFallback=service==='express'&&/(?:chưa thể cập nhật chính xác|chưa thể hỗ trợ chính xác|liên hệ (?:nhân viên|bộ phận) hỗ trợ|vui lòng liên hệ nhân viên hỗ trợ)/iu.test(reply);
+ if(isExpressSupportFallback&&!reply.includes(opsPhone)){
+  if(/nhân viên hỗ trợ Đi Chung/iu.test(reply))reply=reply.replace(/nhân viên hỗ trợ Đi Chung/iu,`nhân viên hỗ trợ Đi Chung qua số ${opsPhone}`);
+  else reply=`${reply.trim()} Anh/chị có thể gọi nhân viên hỗ trợ Đi Chung qua số ${opsPhone} ạ.`;
+ }
+ const response=done(reply,{...result.shippingInfo,mainVertical:group,subVertical:service},result.quickReplies,source,'SERVICE_RESPONSE');
  return {...response,...(result.handoverToOps?{handoverToOps:true}:{}),...(result.suppressed?{suppressed:true}:{})};
+}
+export async function routeConversation(message:string,history:any[]=[],current:any={},options:RouteOptions={}):Promise<any>{
+ const call=options.call||callGemini;
+ const result=await routeConversationCore(message,history,current,options);
+ if(options.channel==='zalo'&&(result?.shippingInfo?.subVertical==='express'||result?.shippingInfo?.mainVertical==='chuyen_hang'))return normalizeZaloExpressLanguage(message,history,result,call);
+ return result;
 }

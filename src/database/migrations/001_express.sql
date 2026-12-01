@@ -80,6 +80,13 @@ CREATE TABLE IF NOT EXISTS zalo_auth (
       ALTER TABLE shipping_orders ADD COLUMN IF NOT EXISTS payment_timing VARCHAR(80);
       ALTER TABLE shipping_orders ADD COLUMN IF NOT EXISTS driver_phone VARCHAR(50);
       ALTER TABLE crm_customers ADD COLUMN IF NOT EXISTS human_takeover BOOLEAN DEFAULT FALSE;
+      ALTER TABLE crm_customers ADD COLUMN IF NOT EXISTS human_pause_until TIMESTAMP WITH TIME ZONE;
+      UPDATE crm_customers c
+      SET human_pause_until = COALESCE(
+        (SELECT MAX(m.created_at) FROM crm_messages m WHERE m.user_id = c.user_id AND m.sender = 'agent'),
+        c.last_interaction
+      ) + INTERVAL '30 minutes'
+      WHERE c.human_takeover = TRUE AND c.human_pause_until IS NULL;
       ALTER TABLE crm_customers ADD COLUMN IF NOT EXISTS current_session_id VARCHAR(50);
       ALTER TABLE crm_customers ADD COLUMN IF NOT EXISTS session_started_at TIMESTAMP WITH TIME ZONE;
       ALTER TABLE crm_messages ADD COLUMN IF NOT EXISTS session_id VARCHAR(50);

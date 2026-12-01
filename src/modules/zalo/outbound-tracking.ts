@@ -26,6 +26,7 @@ export function getLinkedZaloIds(id: string | undefined | null): string[] {
 }
 
 export const recentBotOutboundMessages = new Map<string, number>();
+export const recentBotOutboundMessageIds = new Map<string, number>();
 
 function normalizeOutboundKey(userId: string, text: string): string {
   const norm = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -39,10 +40,21 @@ export function markBotSentMessage(userId: string, text: string) {
   }
 }
 
-export function wasRecentlySentByBot(userIds: string | string[], text: string): boolean {
+export function markBotSentMessageId(userId: string, messageId: string | undefined) {
+  if (!messageId) return;
+  const exp = Date.now() + 2 * 60 * 1000;
+  for (const uid of getLinkedZaloIds(userId)) {
+    recentBotOutboundMessageIds.set(`${uid}::${messageId}`, exp);
+  }
+}
+
+export function wasRecentlySentByBot(userIds: string | string[], text: string, messageId?: string): boolean {
   const now = Date.now();
   for (const [k, exp] of recentBotOutboundMessages.entries()) {
     if (exp < now) recentBotOutboundMessages.delete(k);
+  }
+  for (const [k, exp] of recentBotOutboundMessageIds.entries()) {
+    if (exp < now) recentBotOutboundMessageIds.delete(k);
   }
   const candidates = new Set<string>();
   const list = Array.isArray(userIds) ? userIds : [userIds];
@@ -50,6 +62,18 @@ export function wasRecentlySentByBot(userIds: string | string[], text: string): 
     for (const linked of getLinkedZaloIds(id)) {
       candidates.add(linked);
     }
+  }
+  // Webhook message IDs are authoritative. Do not suppress a human message just
+  // because its text happens to match something the bot sent recently.
+  if (messageId) {
+    for (const uid of candidates) {
+      const key = `${uid}::${messageId}`;
+      if (recentBotOutboundMessageIds.has(key)) {
+        recentBotOutboundMessageIds.delete(key);
+        return true;
+      }
+    }
+    return false;
   }
   for (const uid of candidates) {
     const key = normalizeOutboundKey(uid, text);

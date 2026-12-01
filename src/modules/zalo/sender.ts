@@ -1,7 +1,7 @@
 import { liveZalo } from "../../config/env";
 import { tokenState } from './state';
 import { logZaloEvent } from './events';
-import { markBotSentMessage } from './outbound-tracking';
+import { markBotSentMessage, markBotSentMessageId } from './outbound-tracking';
 import { refreshZaloAccessToken } from './token-manager';
 
 export async function sendZaloOAReplyWithMeta(
@@ -50,6 +50,7 @@ export async function sendZaloOAReplyWithMeta(
 
     if (data?.error === 0) {
       const messageId = data?.data?.message_id ? String(data.data.message_id) : undefined;
+      markBotSentMessageId(userId, messageId);
       logZaloEvent('outgoing_reply', `Đã gửi trả lời tới user ${userId}`, {
         text: replyText.slice(0, 120),
         zaloMsgId: messageId,

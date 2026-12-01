@@ -36,6 +36,7 @@ import { supplierState } from './src/modules/supplier/state';
 import { sendZaloOAReply, sendZaloOAReplyWithMeta } from './src/modules/zalo/sender';
 import { getLinkedZaloIds, linkZaloIds } from './src/modules/zalo/outbound-tracking';
 import { handleOAIntervention } from './src/modules/handover/service';
+import { clearExpiredHumanPauseForIds, getHumanPauseUntil, HUMAN_PAUSE_MS, startHumanPauseCleanup, setHumanPauseUntil } from './src/modules/handover/pause';
 import { handleSupplierCommand } from './src/modules/supplier/commands';
 import { zaloUserSessions } from './src/modules/conversation/state';
 import { inMemoryCustomers } from './src/modules/customer/state';
@@ -277,9 +278,13 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
   res.status(200).json({ error: 0, message: 'Received' });
 
   // OA intervention events address a customer, so their recipient IDs are safe aliases for that customer.
-  if (typeof event_name === 'string' && event_name.startsWith('oa_send_')) {
+  if (typeof event_name === 'string' && /^oa_send_/i.test(event_name.trim())) {
+    console.info(`[Human Handover] OA outbound webhook received; event=${event_name}, recipientIdPresent=${Boolean(recipient?.id || recipient?.user_id)}, appUserIdPresent=${Boolean(user_id_by_app)}`);
     await handleOAIntervention(event_name, recipient, user_id_by_app, message);
     return;
+  }
+  if (typeof event_name === 'string' && /oa_send/i.test(event_name)) {
+    console.warn(`[Human Handover] Unrecognized OA outbound event name: ${event_name}`);
   }
 
   if (event_name === 'user_send_text' && userId && userText) {
@@ -315,12 +320,51 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
         return;
       }
 
+      // A linked Ops/supplier account may send free-form messages that are not
+      // commands or a reply to a pending order. Never route those messages into
+      // the customer chatbot as if the staff member were a customer.
+      const configuredStaffIds = new Set(
+        [supplierState.dceOpsUserId, supplierState.defaultSupplierUserId]
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      );
+      if (allLinkedIds.some((id) => configuredStaffIds.has(id))) {
+        console.info(`[Staff Message] Ignored unmatched message from linked Ops/Supplier account ${userId}`);
+        return;
+      }
+
       // 3. PHIÊN CHAT CỐ ĐỊNH 24H CHO KHÁCH HÀNG ZALO OA; khách chọn nhóm rồi chọn nhánh con
       const isResetOrder = /^(?:tạo\s*đơn\s*mới|đơn\s*mới|hủy\s*đơn|làm\s*lại|reset)\b/i.test(trimmed);
       const { session } = ensureActiveChatSession(userId, {
         linkedIds: allLinkedIds,
         initialInfo: {},
       });
+
+      const now = Date.now();
+      const pauseUntil = await getHumanPauseUntil(allLinkedIds);
+      if (pauseUntil && pauseUntil > now) {
+        const renewedUntil = now + HUMAN_PAUSE_MS;
+        session.humanTakeover = true;
+        session.humanTakeoverBy = session.humanTakeoverBy || 'Tư vấn viên (Zalo OA)';
+        session.humanTakeoverAt = now;
+        session.lastActive = now;
+        session.lastCustomerMessageAt = now;
+        session.idleFollowUpSent = true;
+        await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
+        await setHumanPauseUntil(allLinkedIds, renewedUntil);
+        saveSessionsCache();
+        console.info(`[Human Handover] Bot paused for customer=${userId} until=${new Date(renewedUntil).toISOString()} after customer activity.`);
+        return;
+      }
+
+      // The pause is independent of the 24-hour chat session. Once its deadline
+      // has passed, clear old takeover flags before processing this new message.
+      if (session.humanTakeover || allLinkedIds.some((id) => inMemoryCustomers.get(id)?.human_takeover)) {
+        session.humanTakeover = false;
+        session.humanTakeoverBy = undefined;
+        session.humanTakeoverAt = undefined;
+        await clearExpiredHumanPauseForIds(allLinkedIds, now);
+      }
 
       if (isResetOrder && !session.humanTakeover) {
         session.history = [];
@@ -333,15 +377,6 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
 
       // Record incoming customer message in CRM (gắn chặt với sessionId 24h)
       await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
-
-      // QUY TẮC HANDOVER 24H: Nếu nhân viên đã chat trong phiên 24h này -> AI DỪNG HOÀN TOÀN
-      const anyTakeover = session.humanTakeover || allLinkedIds.some((id) => inMemoryCustomers.get(id)?.human_takeover);
-      if (anyTakeover) {
-        session.humanTakeover = true;
-        saveSessionsCache();
-        console.log(`[Human Handover] AI đã dừng cho khách ${userId} (phiên ${session.sessionId}), bỏ qua trả lời tự động.`);
-        return;
-      }
 
       // 4. LUỒNG MULTI-AGENT ORCHESTRATOR CHO ĐƠN ĐANG ĐIỀU PHỐI / ĐÃ BÁO GIÁ / THU THẬP SĐT & THANH TOÁN + VIETQR
       const orchestratorResult = await handleCustomerZaloWorkflow({
@@ -414,10 +449,7 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
           }
         }
         if (opsNotified) {
-          session.humanTakeover = true;
-          session.humanTakeoverBy = 'DCE Ops';
-          session.humanTakeoverAt = Date.now();
-          session.idleFollowUpSent = true;
+          console.info(`[Zalo OA] Ops notified for customer=${userId}; waiting for a human OA message to start the 30-minute pause.`);
         }
         console.info(`[Zalo OA] Post-quote handover customer=${userId} ops_notified=${opsNotified}`);
       }
@@ -553,6 +585,7 @@ async function main() {
     if (!res.headersSent) res.status(500).json({ error: 'Internal server error' });
   });
   startSessionCleanup();
+  startHumanPauseCleanup();
   if (allowRefresh) startTokenRefreshJob();
   if (liveZalo && runtime.zalo.idleFollowUp) startIdleFollowUp();
   const server = app.listen(port, host, () => {

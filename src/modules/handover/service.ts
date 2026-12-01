@@ -5,49 +5,49 @@ import { databaseState } from '../../database/connection';
 import { ensureActiveChatSession, saveSessionsCache } from '../conversation/service';
 import { logZaloEvent } from '../zalo/events';
 import { recordCrmInteraction } from '../customer/service';
+import { HUMAN_PAUSE_MS, setHumanPauseUntil } from './pause';
 
 export async function handleOAIntervention(event_name: string, recipient: any, user_id_by_app: any, message: any) {
-  linkZaloIds(user_id_by_app, recipient?.id, recipient?.user_id);
+  const normalizeId = (value: unknown): string => {
+    if (typeof value === 'string') return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    return '';
+  };
+  const appUserId = normalizeId(user_id_by_app);
+  const recipientUserId = normalizeId(recipient?.id);
+  const recipientUserIdByApp = normalizeId(recipient?.user_id);
+  linkZaloIds(appUserId, recipientUserId, recipientUserIdByApp);
   const rawRecipientIds = Array.from(
     new Set(
       [
-        recipient?.id,
-        recipient?.user_id,
-        user_id_by_app,
-        ...getLinkedZaloIds(recipient?.id),
-        ...getLinkedZaloIds(recipient?.user_id),
-        ...getLinkedZaloIds(user_id_by_app),
-      ].filter((x): x is string => Boolean(x))
+        recipientUserId,
+        recipientUserIdByApp,
+        appUserId,
+        ...getLinkedZaloIds(recipientUserId),
+        ...getLinkedZaloIds(recipientUserIdByApp),
+        ...getLinkedZaloIds(appUserId),
+      ].filter(Boolean)
     )
   );
   const recipientId =
     rawRecipientIds.find((id) => zaloUserSessions.has(id) || inMemoryCustomers.has(id)) ||
-    user_id_by_app ||
-    recipient?.id ||
-    recipient?.user_id;
+    appUserId ||
+    recipientUserId ||
+    recipientUserIdByApp;
   const oaMsgText = message?.text || `[Nhân viên gửi ${event_name.replace('oa_send_', '')}]`;
 
-  if (rawRecipientIds.length > 0 && !wasRecentlySentByBot(rawRecipientIds, oaMsgText)) {
-    // Hỗ trợ lệnh nhanh từ nhân viên trên OA App: "#bot" hoặc "#ai" để bật lại AI
-    if (/^#(?:bot|ai)\b/i.test(oaMsgText.trim())) {
-      for (const id of rawRecipientIds) {
-        const sess = zaloUserSessions.get(id);
-        if (sess) {
-          sess.humanTakeover = false;
-          sess.humanTakeoverBy = undefined;
-        }
-        const cust = inMemoryCustomers.get(id);
-        if (cust) cust.human_takeover = false;
-      }
-      if (databaseState.dbPool) {
-        databaseState.dbPool.query(`UPDATE crm_customers SET human_takeover = FALSE WHERE user_id = ANY($1::text[])`, [rawRecipientIds]).catch(() => {});
-      }
-      saveSessionsCache();
-      logZaloEvent('token_update', `[AI Resumed] Nhân viên đã bật lại Bot AI cho khách ${recipientId}`);
-      return;
-    }
-
-    // Nhân viên đã nhắn tin trực tiếp -> Mở/lấy phiên 24h & DỪNG AI + HANDOVER hoàn toàn trên mọi ID liên kết
+  const outboundMessageId = message?.msg_id ? String(message.msg_id) : undefined;
+  if (!rawRecipientIds.length) {
+    console.warn(`[Human Handover] OA outbound event has no customer recipient id; event=${event_name}`);
+    return;
+  }
+  const botEcho = wasRecentlySentByBot(rawRecipientIds, oaMsgText, outboundMessageId);
+  if (botEcho) {
+    console.info(`[Human Handover] Ignored bot echo; event=${event_name} message_id=${Boolean(outboundMessageId)}`);
+    return;
+  }
+  {
+    // Tin nhắn do người thật gửi trên OA bắt đầu cửa sổ im lặng 30 phút.
     const { session: oaSession } = ensureActiveChatSession(recipientId || rawRecipientIds[0], {
       forceHumanTakeover: true,
       humanTakeoverBy: 'Tư vấn viên (Zalo OA)',
@@ -87,7 +87,9 @@ export async function handleOAIntervention(event_name: string, recipient: any, u
     if (recipientId) {
       await recordCrmInteraction(recipientId, 'agent', oaMsgText, oaSession?.currentInfo, 'Tư vấn viên (Zalo OA)', oaSession.sessionId);
     }
+    const pauseUntil = Date.now() + HUMAN_PAUSE_MS;
+    await setHumanPauseUntil(rawRecipientIds, pauseUntil);
     saveSessionsCache();
-    logZaloEvent('outgoing_reply', `[Human Handover - AI STOP] Nhân viên đã can thiệp trực tiếp cho khách ${recipientId} (Session ${oaSession.sessionId}): "${oaMsgText.slice(0, 60)}"`);
+    logZaloEvent('outgoing_reply', `[Human Handover - AI PAUSE] OA event=${event_name} khách ${recipientId}; tạm dừng đến ${new Date(pauseUntil).toISOString()} (Session ${oaSession.sessionId}): "${oaMsgText.slice(0, 60)}"`);
   }
 }

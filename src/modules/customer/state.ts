@@ -11,6 +11,7 @@ export interface CrmCustomer {
   last_interaction: string;
   last_message: string;
   human_takeover?: boolean;
+  human_pause_until?: string;
   current_session_id?: string;
   session_started_at?: string;
   shipping_info: any;
