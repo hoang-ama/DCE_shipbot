@@ -119,19 +119,27 @@ router.post('/api/config/routing/remove-role', async (req: Request, res: Respons
     ? [['dce_ops_phone', ''], ['dce_ops_user_id', '']]
     : [['default_supplier_name', ''], ['default_supplier_phone', ''], ['default_supplier_user_id', '']];
 
-  if (databaseState.dbPool) {
-    try {
-      for (const [key, value] of settings) {
-        await databaseState.dbPool.query(
-          `INSERT INTO bot_settings (key, value, updated_at) VALUES ($1, $2, NOW())
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-          [key, value]
-        );
-      }
-    } catch (err: any) {
-      console.error('[API /api/config/routing/remove-role] DB save error:', err?.message);
-      return res.status(500).json({ error: 'Không lưu được thay đổi vào PostgreSQL.' });
+  if (!databaseState.dbPool) {
+    return res.status(503).json({ error: 'PostgreSQL chưa kết nối; chưa gỡ vai trò để tránh báo thành công nhưng không lưu được.' });
+  }
+
+  const client = await databaseState.dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    for (const [key, value] of settings) {
+      await client.query(
+        `INSERT INTO bot_settings (key, value, updated_at) VALUES ($1, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [key, value]
+      );
     }
+    await client.query('COMMIT');
+  } catch (err: any) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[API /api/config/routing/remove-role] DB save error:', err?.message);
+    return res.status(500).json({ error: 'Không lưu được thay đổi vào PostgreSQL; vai trò chưa bị gỡ.' });
+  } finally {
+    client.release();
   }
 
   if (role === 'ops') {

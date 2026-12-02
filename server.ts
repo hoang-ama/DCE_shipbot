@@ -28,6 +28,7 @@ import { Router } from 'express';
 import { passengerTransportRouter } from './chatbot/passenger-transport/routes';
 import { cargoTransportRouter } from './chatbot/cargo-transport/routes';
 import { processChatPipeline } from './src/chatbot/engine';
+import { runExpressAgent } from './src/chatbot/express-agent/agent';
 import { pricingState } from './src/modules/pricing/state';
 import { inMemoryOrders } from './src/modules/booking/state';
 import { completeOrderPaymentAndDispatch } from './src/modules/payment/dispatch';
@@ -177,6 +178,22 @@ chatRouter.get('/api/chat/jobs/:jobId', (req: Request, res: Response) => {
   return res.json({ jobId: job.id, status: 'done', result: job.result });
 });
 
+// Experimental Express Agent endpoint. Every external side effect is mocked here.
+chatRouter.post('/api/express-agent/playground', async (req: Request, res: Response) => {
+  const { message, history = [], currentInfo = {} } = req.body || {};
+  if (typeof message !== 'string' || !message.trim()) return res.status(400).json({ error: 'Message is required' });
+  try {
+    const result: any = await runExpressAgent({ message: message.trim(), history: Array.isArray(history) ? history : [], currentInfo, debug: true });
+    if (result.handoverToOps) {
+      result.reply = 'Em chưa đủ căn cứ để xử lý chính xác yêu cầu này. Trong hội thoại thật, hệ thống sẽ chuyển thông tin cho nhân viên; đây chỉ là mô phỏng nên chưa gửi tin cho Ops.';
+      result.handoverSimulated = true;
+    }
+    return res.json(result);
+  } catch (error: any) {
+    return res.status(500).json({ error: 'EXPRESS_AGENT_ERROR', message: error?.message || 'Agent failed' });
+  }
+});
+
 // Order closing and payment orchestration
 export async function handleCustomerClosingWorkflow(userId: string, userText: string): Promise<string | null> {
   const t = userText.trim().toLowerCase();
@@ -267,6 +284,37 @@ function isDuplicateInboundZaloMessage(userId: string, rawMessageId: unknown): b
 }
 
 const messageRouter = Router();
+// Explicitly opt in to live-Zalo internal preview. This mode never replies to
+// the customer; Agent output is sent only to the configured Ops account.
+const EXPRESS_AGENT_INTERNAL_PREVIEW = process.env.EXPRESS_AGENT_INTERNAL_PREVIEW === 'true';
+const OPS_TEST_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+type OpsTestSession = { userIds: Set<string>; history: any[]; currentInfo: any; lastActivity: number };
+const opsTestSessions = new Map<string, OpsTestSession>();
+
+function findOpsTestSession(userIds: string[]) {
+  for (const id of userIds) {
+    const session = opsTestSessions.get(id);
+    if (session) return session;
+  }
+  return undefined;
+}
+
+function removeOpsTestSession(session: OpsTestSession) {
+  for (const id of session.userIds) opsTestSessions.delete(id);
+}
+
+function isConfiguredOps(userIds: string[]) {
+  const opsUserId = String(supplierState.dceOpsUserId || '').trim();
+  return Boolean(opsUserId && userIds.includes(opsUserId));
+}
+
+function shouldPreviewExpressAgent(session: any, text: string): boolean {
+  if (!EXPRESS_AGENT_INTERNAL_PREVIEW) return false;
+  const info = session?.currentInfo || {};
+  if (info.subVertical) return info.subVertical === 'express';
+  if (info.mainVertical) return info.mainVertical === 'chuyen_hang';
+  return /\b(express|parcel|package|document|documents|send\s+(?:a\s+)?(?:package|parcel|document)|deliver(?:y)?|shipping|cargo)\b|gửi hàng|chuyển hàng|chuyển phát|hỏa tốc|hoả tốc|kiện hàng|giao hàng|lấy hàng|địa chỉ lấy|địa chỉ giao/i.test(text);
+}
 
 messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
   const { event_name, user_id_by_app, sender, recipient, message } = req.body || {};
@@ -307,6 +355,67 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
     console.log(`[Zalo OA] Incoming message from user ${userId}: ${userText}`);
     try {
       const trimmed = userText.trim();
+      const isOps = isConfiguredOps(allLinkedIds);
+      const testCommand = trimmed.toLocaleLowerCase('en-US');
+
+      // Only the configured Ops Zalo identity can enter or exit the isolated
+      // test session. Test state is in-memory and expires after 30 minutes idle.
+      if (isOps && testCommand === '#test') {
+        const previous = findOpsTestSession(allLinkedIds);
+        if (previous) removeOpsTestSession(previous);
+        const session: OpsTestSession = {
+          userIds: new Set(allLinkedIds),
+          history: [],
+          currentInfo: {},
+          lastActivity: Date.now(),
+        };
+        for (const id of session.userIds) opsTestSessions.set(id, session);
+        await sendZaloOAReply(userId, '🧪 Đã bật chế độ TEST trong 30 phút tính từ hoạt động gần nhất. Tin nhắn tiếp theo sẽ được xử lý như khách Express. Không tạo đơn thật, không gửi báo giá/đơn cho Supplier hoặc Ops khác. Gửi #endtest để kết thúc.');
+        console.info(`[Ops Test] Started for ops=${userId}; idle_timeout_ms=${OPS_TEST_IDLE_TIMEOUT_MS}`);
+        return;
+      }
+
+      if (isOps && testCommand === '#endtest') {
+        const activeTest = findOpsTestSession(allLinkedIds);
+        if (activeTest) removeOpsTestSession(activeTest);
+        await sendZaloOAReply(userId, activeTest ? 'Đã kết thúc chế độ TEST. Tin nhắn tiếp theo của tài khoản Ops sẽ không được chuyển vào bot khách hàng.' : 'Chế độ TEST hiện không bật.');
+        console.info(`[Ops Test] Ended for ops=${userId}; was_active=${Boolean(activeTest)}`);
+        return;
+      }
+
+      const activeTest = isOps ? findOpsTestSession(allLinkedIds) : undefined;
+      if (activeTest) {
+        if (Date.now() - activeTest.lastActivity >= OPS_TEST_IDLE_TIMEOUT_MS) {
+          removeOpsTestSession(activeTest);
+          await sendZaloOAReply(userId, 'Chế độ TEST đã tự kết thúc sau 30 phút không hoạt động. Gửi #test để bắt đầu phiên mới.');
+          console.info(`[Ops Test] Expired for ops=${userId}`);
+          return;
+        }
+
+        activeTest.lastActivity = Date.now();
+        try {
+          const testResult = await runExpressAgent({
+            message: userText,
+            history: activeTest.history,
+            currentInfo: activeTest.currentInfo,
+            debug: false,
+          });
+          activeTest.history.push({ role: 'user', content: userText });
+          activeTest.currentInfo = testResult.shippingInfo || activeTest.currentInfo;
+          const testReply = testResult.reply || (testResult.handoverToOps
+            ? `🧪 Agent yêu cầu Ops tiếp quản trong phiên test. Lý do: ${testResult.handoverContext?.reason || 'Chưa đủ căn cứ'}. ${testResult.handoverContext?.requiredSupport || ''}`.trim()
+            : 'Em chưa tạo được phản hồi trong lượt test này.');
+          activeTest.history.push({ role: 'model', content: testReply });
+          activeTest.lastActivity = Date.now();
+          await sendZaloOAReply(userId, testReply);
+          console.info(`[Ops Test] Replied to ops=${userId}; customer_and_partner_side_effects=disabled`);
+        } catch (error: any) {
+          console.error(`[Ops Test] Failed for ops=${userId}:`, error?.message || error);
+          await sendZaloOAReply(userId, 'Phiên TEST gặp lỗi khi gọi Agent. Không có đơn hoặc thông báo đối tác nào được gửi. Bạn có thể thử lại hoặc gửi #endtest.');
+        }
+        return;
+      }
+
       if (await handleSupplierCommand(userId, trimmed)) return;
 
       // 2. ĐỐI TÁC ĐIỀU PHỐI (DCE OPS CẤP 1 HOẶC CSĐT CẤP 2) PHẢN HỒI BÁO GIÁ / HỎI LẠI / TỪ CHỐI / SĐT TÀI XẾ
@@ -377,6 +486,44 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
 
       // Record incoming customer message in CRM (gắn chặt với sessionId 24h)
       await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
+
+      // Live Zalo internal-only Agent experiment. Never send the Agent reply to
+      // the customer. Save only the inbound turn/draft; route a warned preview
+      // to Ops so a human can inspect it in the internal Zalo account.
+      if (shouldPreviewExpressAgent(session, trimmed)) {
+        const agentResult = await runExpressAgent({
+          message: userText,
+          history: session.history,
+          currentInfo: session.currentInfo,
+          debug: false,
+        });
+        session.history.push({ role: 'user', content: userText });
+        session.currentInfo = agentResult.shippingInfo || session.currentInfo;
+        session.lastActive = Date.now();
+        saveSessionsCache();
+
+        const opsUserId = String(supplierState.dceOpsUserId || '').trim();
+        if (opsUserId) {
+          const warning = '🧪 KIỂM THỬ DEV — CHỈ GỬI NỘI BỘ, KHÔNG GỬI KHÁCH. Em là dev; anh/chị bỏ qua tin nhắn này, tuyệt đối không chuyển tiếp nội dung cho khách.';
+          const handover = agentResult.handoverContext;
+          const preview = [
+            warning,
+            `Khách Zalo ID: ${userId}`,
+            `Tin khách: ${userText}`,
+            `Agent đề xuất: ${agentResult.reply || '(Agent yêu cầu Ops tiếp quản, không có câu trả lời cho khách)'}`,
+            handover ? `Yêu cầu hỗ trợ: ${handover.reason || ''} — ${handover.requiredSupport || handover.summary || ''}` : 'Trạng thái: bản xem trước, chưa gửi nội dung nào cho khách.',
+          ].join('\n\n').slice(0, 1800);
+          try {
+            const sent = await sendZaloOAReplyWithMeta(opsUserId, preview);
+            console.info(`[Express Agent Preview] customer=${userId} ops=${opsUserId} sent=${sent.success}; customer_reply=disabled`);
+          } catch (error) {
+            console.error(`[Express Agent Preview] Could not send internal preview for customer=${userId}; customer_reply=disabled`, error);
+          }
+        } else {
+          console.warn(`[Express Agent Preview] No Ops Zalo user ID configured for customer=${userId}; customer_reply=disabled`);
+        }
+        return;
+      }
 
       // 4. LUỒNG MULTI-AGENT ORCHESTRATOR CHO ĐƠN ĐANG ĐIỀU PHỐI / ĐÃ BÁO GIÁ / THU THẬP SĐT & THANH TOÁN + VIETQR
       const orchestratorResult = await handleCustomerZaloWorkflow({
