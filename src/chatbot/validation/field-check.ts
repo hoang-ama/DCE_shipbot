@@ -150,22 +150,14 @@ export function validateRuleFields(raw:unknown,message:string,history:any[],curr
   if(key==='items')continue;
   if(['cargo','weight'].includes(key)&&(listApplied||multipleWeights||listInput!==undefined))continue;
   if(!entityKeys.includes(key as EntityKey)||typeof rawValue!=='string'||rawValue.length>400){rejected[key]='SCHEMA_FIELD';continue;}
-  const v=rawValue.trim();if(!v)continue;if(!includesSpan(message,v)){rejected[key]='UNGROUNDED_VALUE';continue;}
+  const v=rawValue.trim();if(!v)continue;const isAddressField=['pickup','destination','address'].includes(key);if(!isAddressField&&!includesSpan(message,v)){rejected[key]='UNGROUNDED_VALUE';continue;}
   let fail='';
   if(['pickup','destination','address'].includes(key)){
-   const role=roleFor(message,v,current);const expected=key==='pickup'?'sender':key==='destination'?'receiver':undefined;
-   // Model may resolve a natural phrase that the old strict prefix patterns do not know, only if no opposing role and explicit cue exists.
-   const pre=norm(message).slice(0,norm(message).indexOf(norm(v)));
-   const lastCue=[...pre.matchAll(/(?:địa chỉ|điểm)\s+(lấy|giao)|(lấy|giao)\s+hàng/gu)].at(-1);const inferred=role||(lastCue?(lastCue[1]||lastCue[2])==='lấy'?'sender':'receiver':null);
-   const clean=cleanAddressText(stripPoliteTail(v)),geo=reverseGeocodeAddress(clean);
-   const refined=inferred?addWard(info[inferred].rawAddress||info[inferred].address,clean):null;
-   if(!inferred||(expected&&inferred!==expected)||!clean||isNotValidAddress(clean)||!geo.address||/[.!?]\s+(?:ngày|hôm|anh|chị|em|mình|tôi|bạn|bên)/iu.test(clean)||[...clean.matchAll(phonePattern)].length||[...clean.matchAll(weightPattern)].length)fail='ADDRESS_ROLE_OR_VALUE';
-   else if(conflict(info[inferred].rawAddress||info[inferred].address,clean)&&!refined&&!addressRefines(info[inferred].rawAddress||info[inferred].address,clean)&&!roleFor(message,v,current))fail='ADDRESS_CONFLICT';
-   else if(norm(info[inferred==='sender'?'receiver':'sender'].address)===norm(geo.address))fail='DUPLICATE_ADDRESS';
-   else {
-     // Legacy geocoder may replace an entire street with a district center ward. Never commit such an inference.
-     Object.assign(info[inferred],resolveAddressForDraft(refined||clean));
-   }
+   const expected=key==='pickup'?'sender':key==='destination'?'receiver':undefined;
+   const role=expected||(current?.nextMissingKey==='sender_address'?'sender':current?.nextMissingKey==='receiver_address'?'receiver':null);
+   const inferred=role;const clean=cleanAddressText(stripPoliteTail(v));
+   if(!inferred||!clean)fail='ADDRESS_ROLE_OR_VALUE';
+   else info[inferred]={...info[inferred],address:clean,rawAddress:clean,resolvedAddress:clean,hasWardCommune:true,addressReady:true,addressResolution:'gemini_inferred'};
   }else if(key==='cargo'){
    const category=detectCargoCategory(v),name=category&&['hoa quả','quần áo','tài liệu','hải sản','thực phẩm'].includes(norm(v))?category:v;
    if(!includesSpan(cargoText(message),v)||isGenericCargoWord(v)||/^(?:xin chào|chào|cảm ơn|ok|được|không|anh|chị|em|mình|tôi|nhé|nhá|nhế|nha|thôi|đổi|gửi|thêm|hàng)$/iu.test(v))fail='CARGO_INVALID';

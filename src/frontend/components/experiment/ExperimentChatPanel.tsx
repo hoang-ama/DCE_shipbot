@@ -42,6 +42,20 @@ const NODE_LABELS: Record<string, string> = {
   ops_handover: 'Chuyển điều phối viên',
   collect_booking_details: 'Thu thập thông tin booking',
   web_request: 'Gửi yêu cầu tới backend',
+  express_agent: 'Express Agent mới',
+  gemini_request: 'INPUT · Gửi request tới Gemini',
+  gemini_response: 'OUTPUT · Gemini trả về',
+  tool_input: 'INPUT · Tham số Gemini gửi vào tool',
+  tool_result: 'OUTPUT · Kết quả backend của tool',
+  get_order_info: 'Đọc draft đơn hiện tại',
+  get_service_info: 'Tra cứu knowledge Express',
+  update_order_info: 'Cập nhật thông tin đơn',
+  resolve_address: 'Phân giải địa chỉ khách gửi',
+  address_resolution: 'Phân tích Maps / dữ liệu địa chỉ Đi Chung',
+  rule_decision: 'Rule Base chấp nhận / yêu cầu làm rõ',
+  validate_order_info: 'Kiểm tra trường thông tin',
+  calculate_price: 'Tính giá theo bảng giá',
+  handover_to_staff: 'Yêu cầu Ops hỗ trợ',
   gemini_prompt: 'Tạo prompt Gemini',
   gemini: 'Gọi Gemini API',
   gemini_parse: 'Đọc kết quả Gemini',
@@ -58,6 +72,22 @@ const STATUS_LABELS: Record<AITraceStep['status'], { label: string; className: s
   skip: { label: 'Bỏ qua', className: 'bg-slate-100 text-slate-600' },
   error: { label: 'Lỗi', className: 'bg-red-50 text-red-700' },
   info: { label: 'Thông tin', className: 'bg-blue-50 text-blue-700' },
+};
+
+const TRACE_REASONS: Record<string, string> = {
+  DCE_MAPS_LOCATION_MATCH: 'Bộ phân tích Maps của Đi Chung tìm được địa chỉ cụ thể',
+  DCE_MAPS_LOCATION_APPROXIMATE: 'Bộ phân tích Maps chỉ tìm được vị trí gần đúng',
+  DCE_LOCAL_LOOKUP_MATCH: 'Khớp dữ liệu địa chỉ nội bộ của Đi Chung',
+  GEMINI_ADDRESS_INFERRED: 'Gemini đề xuất phường/xã; chưa được Maps API xác minh',
+  DCE_GEMINI_INFERRED: 'Gemini chuẩn hóa địa chỉ theo prompt và qua kiểm tra giữ nguyên địa chỉ gốc',
+  DCE_ADDRESS_ENRICHED: 'Địa chỉ được bổ sung từ dữ liệu địa phương',
+  MAPS_LOCATION_NOT_IN_LOCAL_DATA: 'Link Maps không khớp dữ liệu địa danh nội bộ của Đi Chung',
+  ADDRESS_NOT_IN_LOCAL_DATA: 'Địa chỉ chưa tìm thấy trong dữ liệu nội bộ của Đi Chung',
+  CUSTOMER_EXPLICIT_WARD: 'Khách đã ghi rõ phường/xã',
+  ADDRESS_MATCHES_OTHER_SIDE: 'Địa chỉ trùng với phía gửi/nhận còn lại',
+  ADDRESS_CHANGE_NEEDS_CONFIRMATION: 'Địa chỉ khác bản đã lưu; cần xác nhận đây là sửa đổi',
+  ADDRESS_ACCEPTED_BY_SOURCE_AND_CONFIDENCE: 'Rule Base chấp nhận theo nguồn và độ tin cậy',
+  ADDRESS_REQUIRES_CUSTOMER_CLARIFICATION: 'Rule Base yêu cầu khách xác nhận hoặc bổ sung địa chỉ',
 };
 
 interface ExperimentChatPanelProps {
@@ -276,7 +306,7 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
                         <button type="button" aria-expanded={expanded} onClick={toggleNode} className="flex w-full flex-wrap items-center gap-2 bg-slate-50 px-4 py-3 text-left hover:bg-violet-50">
                           <span className="font-semibold">{index + 1}. {NODE_LABELS[step.node] || step.node}</span>
                           <span className={'rounded px-1.5 py-0.5 ' + status.className}>{status.label}</span>
-                          {step.reason && <code className="text-slate-500">{step.reason}</code>}
+                          {step.reason && <span className="text-slate-500">{TRACE_REASONS[step.reason] || step.reason}</span>}
                           {step.elapsedMs !== undefined && <span className="ml-auto tabular-nums text-slate-500">{step.elapsedMs} ms</span>}
                           <span className="w-full text-xs text-violet-800">{expanded ? 'Nhấn để thu gọn' : `Nhấn để xem INPUT / OUTPUT / ERROR${details.length ? ` · ${details.length} mục` : ''}`}</span>
                         </button>

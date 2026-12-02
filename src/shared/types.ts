@@ -8,7 +8,12 @@ export interface PersonInfo {
   addressReady?: boolean; // specific enough to collect/quote, not a verified geocode
   rawAddress?: string;
   resolvedAddress?: string; // lookup or AI candidate, not authoritative
-  addressResolution?: 'explicit' | 'legacy_lookup' | 'gemini_inferred' | 'specific' | 'incomplete';
+  addressResolution?: 'explicit' | 'legacy_lookup' | 'gemini_inferred' | 'specific' | 'incomplete' | 'dce_maps_parser' | 'dce_lookup' | 'customer_explicit' | 'unresolved';
+  addressSource?: 'dce_maps_parser' | 'dce_lookup' | 'customer_explicit' | 'legacy_lookup' | 'gemini_inferred' | 'unresolved';
+  addressConfidence?: number;
+  addressApiVerified?: boolean;
+  addressApiProvider?: string;
+  addressCandidate?: string;
 }
 
 export interface Dimensions {

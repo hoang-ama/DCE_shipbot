@@ -22,7 +22,7 @@ export function MainChatTestContextPanel({
       <header className="border-b border-violet-100 bg-violet-50/70 p-5">
         <p className="text-xs font-semibold uppercase tracking-widest text-violet-700">Chat chính · Chế độ thử</p>
         <h2 className="mt-2 text-lg font-bold text-slate-900">Phiếu Express giả lập</h2>
-        <p className="mt-2 text-sm leading-relaxed text-slate-600">Cùng bộ xử lý với bot Zalo thật. Dữ liệu chỉ nằm trong phiên thử nghiệm; không tạo đơn và không gửi tin ra ngoài.</p>
+        <p className="mt-2 text-sm leading-relaxed text-slate-600">Đang chạy Express Agent mới với lịch sử và draft riêng. Đây là phiên mô phỏng: không tạo đơn và không gửi tin cho khách, Ops hoặc Supplier.</p>
       </header>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-5">

@@ -581,18 +581,31 @@ export default function App() {
     try {
       const passengerMode = experimentMode === 'passenger';
       const cargoMode = experimentMode === 'cargo';
+      const mainTestMode = experimentMode === 'main_test';
       const historyPayload = newMessages.map(message => ({ role: message.sender === 'user' ? 'user' : 'model', content: message.text }));
       const data = passengerMode
         ? await postPassengerAgentTurn({ event: 'message', experimentId, message: userText, history: historyPayload.slice(-5) })
         : cargoMode
         ? await postCargoAgentTurn({ experimentId, message: userText, history: historyPayload.slice(-5), currentInfo: experimentShippingInfo })
+        : mainTestMode
+        ? await (async () => {
+          const response = await fetch('/api/express-agent/playground', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: userText, history: historyPayload, currentInfo: experimentShippingInfo, debug: true }),
+            signal: AbortSignal.timeout(180_000),
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(result.error || `Express Agent lỗi HTTP ${response.status}`);
+          return result;
+        })()
         : await (async () => {
           return requestChatJob({
             message: userText,
             history: historyPayload,
             currentInfo: experimentShippingInfo,
             experimentMode,
-            channel: experimentMode === 'main_test' ? 'zalo' : 'web',
+            channel: 'web',
           }, userMsg.id);
         })();
       if (passengerMode || cargoMode) {

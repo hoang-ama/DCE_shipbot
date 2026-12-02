@@ -49,6 +49,7 @@ function requiresAdminAuth(pathNormalized: string): boolean {
   if (
     pathNormalized.startsWith('/api/crm') ||
     pathNormalized.startsWith('/api/config') ||
+    pathNormalized === '/api/express-agent/playground' ||
     pathNormalized.startsWith('/api/ops') ||
     pathNormalized.startsWith('/api/db') ||
     pathNormalized.startsWith('/api/dispatch') ||
