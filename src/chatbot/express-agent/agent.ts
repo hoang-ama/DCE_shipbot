@@ -3,7 +3,7 @@ import { chatbotAI } from '../../config/chatbot-ai';
 import { calculateDCExpressPriceFromShippingInfo } from '../../modules/pricing/engine';
 import { pricingState } from '../../modules/pricing/state';
 import { applyExpressChanges } from '../services/express';
-import { normalizeAddressSide, resolveAgentAddress } from '../services/agent-address';
+import { addressIsSameAsOtherSide, normalizeAddressSide, resolveAgentAddress } from '../services/agent-address';
 import { evaluateCompleteness } from '../extraction/express';
 import { SUPPORT_MESSAGE } from '../../shared/support-message';
 
