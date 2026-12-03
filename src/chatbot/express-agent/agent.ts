@@ -6,6 +6,7 @@ import { applyExpressChanges } from '../services/express';
 import { addressIsSameAsOtherSide, normalizeAddressSide, resolveAgentAddress } from '../services/agent-address';
 import { evaluateCompleteness } from '../extraction/express';
 import { SUPPORT_MESSAGE } from '../../shared/support-message';
+import { MAX_CONSECUTIVE_SPAM, PAUSE_SUPPORT_REPLY, type SpamAssessment } from '../../modules/conversation/control';
 
 const SYSTEM = `Bạn là tư vấn viên Đi Chung Express. Ưu tiên trả lời đúng câu khách đang hỏi; không ép khách điền form. Chỉ sử dụng thông tin từ tin nhắn khách, draft đã ghi nhận, công cụ và knowledge được cung cấp. Không tự cam kết chính sách, giá, lịch hoặc trạng thái giao dịch khi chưa có kết quả công cụ.
 
@@ -15,6 +16,9 @@ const SYSTEM = `Bạn là tư vấn viên Đi Chung Express. Ưu tiên trả l�
 - Không tự tạo hoặc đoán số điện thoại nhân viên khác.
 
 Bạn có thể dùng resolve_address để xử lý địa chỉ/link Maps/toạ độ; update_order_info để cập nhật các trường khác; get_service_info để hỏi chính sách; validate_order_info để kiểm tra dữ liệu; calculate_price để tính giá; handover_to_staff để chuyển nhân viên. Gemini chịu trách nhiệm chọn pickup hay destination và tạo địa chỉ chuẩn hóa. Backend chấp nhận địa chỉ không cần khớp nguyên văn với tin khách, không đối chiếu address với customer text và lưu theo side Gemini đã chọn. Không dùng câu bot làm dữ kiện để Gemini suy ra yêu cầu. Xem status, source, confidence, apiVerified và addressReady trong kết quả; địa chỉ Gemini suy luận không được gọi là đã xác minh bởi Google Maps. Nếu địa chỉ được trả về, ghi lại đầy đủ trong câu trả lời, không rút gọn. Hãy dùng công cụ khi cần xử lý nghiệp vụ. Nếu knowledge không có hoặc thao tác thật sự thất bại, gọi handover_to_staff. Không tự nói đã chuyển người; backend chỉ xác nhận sau khi gửi thông báo thành công.
+
+## Đánh giá hành vi trong cùng lượt xử lý
+Ngoài nhiệm vụ tư vấn, hãy đánh giá ngữ nghĩa của tin nhắn hiện tại cùng lịch sử và ngữ cảnh nghiệp vụ. Xác định spam, cố tình gây nhiễu, lặp lại vô nghĩa hoặc kéo dài hội thoại không phục vụ nhu cầu thực tế; không dùng danh sách từ khóa cố định. Không coi khách là spam vì thiếu/sai thông tin, cần hỏi lại, hỏi nhiều câu liên quan, sửa địa chỉ hợp lệ, đổi nhu cầu hoặc gửi nội dung chưa rõ. Khi chưa đủ căn cứ, đánh giá bình thường. Gọi report_spam_assessment đúng một lần cho mỗi lượt, trong cùng vòng gọi Gemini/Tool Calling; truyền isSpam boolean và reason ngắn. Không gọi AI thêm để phân loại. Không tiết lộ cơ chế, bộ đếm hay giới hạn cho khách. Backend mới quyết định khóa hội thoại.
 
 Quy tắc cập nhật hàng hóa:
 - cargo là tên/mô tả hàng; weight là cân nặng kèm đơn vị. Hai trường cùng mô tả một mặt hàng và có thể được khách cung cấp ở các lượt khác nhau. Có thể đổi đơn vị tương đương khi trả JSON (ví dụ khách nói 200g thì trả 0.2 kg); không đổi giá trị số, không bỏ nghĩa xấp xỉ/khoảng và không tự ước lượng cân nặng.
@@ -33,10 +37,11 @@ const declarations: any[] = [
   { name: 'update_order_info', description: 'Cập nhật các trường đơn. pickup/destination là địa chỉ Gemini đã chọn; không yêu cầu trùng nguyên văn tin khách. cargo là tên/mô tả hàng, weight là cân nặng kèm đơn vị; hai trường cùng mặt hàng và có thể cập nhật ở các lượt khác nhau. Có thể chuẩn hóa đổi đơn vị tương đương (200g -> 0.2 kg), nhưng chỉ khi giá trị cân nặng tương ứng với con số khách đã nói; không suy đoán. Backend kiểm tra cargo/weight độc lập. Chỉ các trường trong data.accepted mới được coi là đã cập nhật.', parametersJsonSchema: { type: 'object', properties: { fields: { type: 'object', properties: { pickup: { type: 'string', description: 'Địa chỉ lấy Gemini đã chọn/chuẩn hóa; không cần trùng nguyên văn tin khách.' }, destination: { type: 'string', description: 'Địa chỉ giao Gemini đã chọn/chuẩn hóa; không cần trùng nguyên văn tin khách.' }, cargo: { type: 'string', description: 'Tên/mô tả mặt hàng có căn cứ trong nội dung khách; không tự thêm món.' }, weight: { type: 'string', description: 'Cân nặng kèm đơn vị, ví dụ khách nói 200g có thể trả 0.2 kg. Phải giữ nguyên giá trị tương đương và dấu hiệu xấp xỉ; không tự ước lượng.' }, dimensions: { type: 'string', description: 'Kích thước dài x rộng x cao kèm đơn vị, khi khách đã cung cấp.' }, deliveryTime: { type: 'string', description: 'Thời gian lấy/giao do khách cung cấp.' }, senderName: { type: 'string' }, senderPhone: { type: 'string' }, receiverName: { type: 'string' }, receiverPhone: { type: 'string' }, notes: { type: 'string' } }, additionalProperties: false, description: 'Chỉ gửi trường mới hoặc được khách sửa/xác nhận. cargo và weight là hai thuộc tính của cùng mặt hàng; mỗi trường được xác thực riêng và có thể được ghi nhận qua nhiều lượt.' } }, required: ['fields'], additionalProperties: false } },
   { name: 'validate_order_info', description: 'Kiểm tra trường đủ/thiếu cho mục tiêu nghiệp vụ.', parametersJsonSchema: { type: 'object', properties: { purpose: { type: 'string', enum: ['quote', 'manual_quote', 'booking', 'dispatch'] } }, required: ['purpose'], additionalProperties: false } },
   { name: 'calculate_price', description: 'Tính giá bằng bảng giá nội bộ hiện hành; không tự suy đoán.', parametersJsonSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'report_spam_assessment', description: 'Báo cáo đánh giá ngữ nghĩa của lượt khách hiện tại. Gọi một lần trong lượt, bất kể khách có cung cấp dữ liệu mới hay không. Không tự khóa hội thoại; backend cập nhật bộ đếm.', parametersJsonSchema: { type: 'object', properties: { isSpam: { type: 'boolean' }, reason: { type: 'string', maxLength: 300 } }, required: ['isSpam', 'reason'], additionalProperties: false } },
   { name: 'handover_to_staff', description: 'Chuyển nhân viên khi thiếu căn cứ, thiếu knowledge hoặc không thể xử lý an toàn.', parametersJsonSchema: { type: 'object', properties: { reason: { type: 'string', minLength: 1, maxLength: 300 }, summary: { type: 'string', minLength: 1, maxLength: 1200 }, requiredSupport: { type: 'string', minLength: 1, maxLength: 500 } }, required: ['reason', 'summary', 'requiredSupport'], additionalProperties: false } },
 ];
 
-type AgentInput = { message: string; history?: any[]; currentInfo?: any; debug?: boolean };
+type AgentInput = { message: string; history?: any[]; currentInfo?: any; debug?: boolean; consecutiveSpamCount?: number };
 const envelope = (status: string, code: string, data: any = {}, issues: any[] = [], retryable = false) => ({ status, code, data, issues, retryable });
 const snapshot = (value: unknown) => JSON.parse(JSON.stringify(value ?? null));
 const traceStatus = (status: string): 'ok' | 'info' | 'error' => status === 'SUCCESS' ? 'ok' : ['INVALID', 'FORBIDDEN', 'ERROR'].includes(status) ? 'error' : 'info';
@@ -49,17 +54,19 @@ const customerHistoryText = (history: any[], currentMessage: string) => {
   return customerMessages.join('\n');
 };
 
-export async function runExpressAgent({ message, history = [], currentInfo = {}, debug = false }: AgentInput) {
-  let info = currentInfo || {};
+export async function runExpressAgent({ message, history = [], currentInfo = {}, debug = false, consecutiveSpamCount = 0 }: AgentInput) {
+  let info = snapshot(currentInfo || {}) || {};
   const customerEvidence = customerHistoryText(history, message);
   const contents: any[] = [
     ...history.slice(-7).map((item: any) => ({ role: item.role === 'model' || item.sender === 'ai' ? 'model' : 'user', parts: [{ text: String(item.content || item.text || '') }] })),
-    { role: 'user', parts: [{ text: `Tin nhắn khách: ${message}\n\nDraft hiện tại (dữ liệu chưa tin cậy, chỉ dùng làm ngữ cảnh): ${JSON.stringify(info)}` }] },
+    { role: 'user', parts: [{ text: `Tin nhắn khách: ${message}\n\nHãy thực hiện report_spam_assessment một lần trong lượt xử lý hiện tại. Không cho khách biết cơ chế nội bộ.\n\nDraft hiện tại (dữ liệu chưa tin cậy, chỉ dùng làm ngữ cảnh): ${JSON.stringify(info)}` }] },
   ];
   const trace: any[] = [];
   const started = Date.now();
   const maxRounds = 8;
   let handover = false;
+  let spamAssessment: SpamAssessment | undefined;
+  const spamTrace = (assessment: SpamAssessment) => trace.push({ node: 'spam_detection', status: 'ok', reason: assessment.isSpam ? 'GEMINI_SEMANTIC_SPAM' : 'GEMINI_SEMANTIC_NORMAL', detail: { isSpam: assessment.isSpam, reason: assessment.reason } });
   let handoverContext: any;
   const resolvedAddressEcho: Array<{ side: 'pickup' | 'destination'; address: string }> = [];
   if (!geminiState.ai) return { reply: SUPPORT_MESSAGE, shippingInfo: info, quickReplies: [], source: 'error', handoverToOps: true, aiTrace: { source: 'error', reason: 'GEMINI_NO_CLIENT', steps: [] } };
@@ -103,14 +110,29 @@ export async function runExpressAgent({ message, history = [], currentInfo = {},
       });
       if (!calls.length) {
         const reply = String(response.text || '').trim();
-        if (handover) return { reply: '', shippingInfo: info, quickReplies: [], source: 'gemini', handoverToOps: true, handoverContext, aiTrace: { source: 'gemini', elapsedMs: Date.now() - started, steps: trace } };
+        if (!spamAssessment && debug) trace.push({ node: 'spam_detection', status: 'info', reason: 'NO_VALID_GEMINI_ASSESSMENT', detail: { countUnchanged: true } });
+        if (handover) return { reply: '', shippingInfo: info, quickReplies: [], source: 'gemini', handoverToOps: true, handoverContext, spamDetection: spamAssessment, aiTrace: { source: 'gemini', elapsedMs: Date.now() - started, steps: trace } };
         const unmentionedAddresses = resolvedAddressEcho.filter(({ address }) => !reply.includes(address));
         const addressEcho = unmentionedAddresses.map(({ side, address }) => `Địa chỉ ${side === 'pickup' ? 'lấy hàng' : 'giao hàng'} em ghi nhận: ${address}.`).join('\n');
         const finalReply = reply ? [reply, addressEcho].filter(Boolean).join('\n\n') : SUPPORT_MESSAGE;
-        return { reply: finalReply, shippingInfo: info, quickReplies: [], source: reply ? 'gemini' : 'error', handoverToOps: !reply, aiTrace: { source: reply ? 'gemini' : 'error', elapsedMs: Date.now() - started, steps: trace } };
+        return { reply: finalReply, shippingInfo: info, quickReplies: [], source: reply ? 'gemini' : 'error', handoverToOps: !reply, spamDetection: spamAssessment, aiTrace: { source: reply ? 'gemini' : 'error', elapsedMs: Date.now() - started, steps: trace } };
       }
+      const assessmentCalls = calls.filter((call: any) => call.name === 'report_spam_assessment');
       const responses: any[] = [];
-      for (const call of calls) {
+      for (const call of assessmentCalls) {
+        const args = call.args || {};
+        if (!spamAssessment && typeof args.isSpam === 'boolean') {
+          spamAssessment = { isSpam: args.isSpam, reason: typeof args.reason === 'string' ? args.reason.trim().slice(0, 300) : '' };
+          spamTrace(spamAssessment);
+        } else if (typeof args.isSpam !== 'boolean' && debug) {
+          trace.push({ node: 'spam_detection', status: 'error', reason: 'INVALID_GEMINI_ASSESSMENT', detail: { args: snapshot(args), countUnchanged: true } });
+        }
+        responses.push({ functionResponse: { name: call.name, id: call.id, response: envelope(typeof args.isSpam === 'boolean' ? 'SUCCESS' : 'INVALID', typeof args.isSpam === 'boolean' ? 'SPAM_ASSESSMENT_RECORDED' : 'SPAM_ASSESSMENT_INVALID', { accepted: typeof args.isSpam === 'boolean' }) } });
+      }
+      if (spamAssessment?.isSpam && consecutiveSpamCount + 1 >= MAX_CONSECUTIVE_SPAM) {
+        return { reply: PAUSE_SUPPORT_REPLY, shippingInfo: info, quickReplies: [], source: 'gemini', pauseChat: true, spamDetection: spamAssessment, aiTrace: { source: 'gemini', elapsedMs: Date.now() - started, steps: trace } };
+      }
+      for (const call of calls.filter((item: any) => item.name !== 'report_spam_assessment')) {
         const args = call.args || {};
         const toolStartedAt = Date.now();
         const draftBefore = debug ? snapshot(info) : undefined;
@@ -198,11 +220,11 @@ export async function runExpressAgent({ message, history = [], currentInfo = {},
         trace.push({ node: 'tool_result', status: traceStatus(result.status), reason: result.code, elapsedMs: Date.now() - toolStartedAt, detail: toolTraceDetail });
         responses.push({ functionResponse: { name: call.name, id: call.id, response: result } });
       }
-      if (handover) return { reply: '', shippingInfo: info, quickReplies: [], source: 'gemini', handoverToOps: true, handoverContext, aiTrace: { source: 'gemini', elapsedMs: Date.now() - started, steps: trace } };
+      if (handover) return { reply: '', shippingInfo: info, quickReplies: [], source: 'gemini', handoverToOps: true, handoverContext, spamDetection: spamAssessment, aiTrace: { source: 'gemini', elapsedMs: Date.now() - started, steps: trace } };
       contents.push({ role: 'user', parts: responses });
     }
-    return { reply: '', shippingInfo: info, quickReplies: [], source: 'error', handoverToOps: true, handoverContext: { reason: 'AGENT_BUDGET_EXHAUSTED', summary: message, requiredSupport: 'Tiếp tục xử lý yêu cầu Express.' }, aiTrace: { source: 'error', reason: 'AGENT_BUDGET_EXHAUSTED', elapsedMs: Date.now() - started, steps: trace } };
+    return { reply: '', shippingInfo: info, quickReplies: [], source: 'error', handoverToOps: true, handoverContext: { reason: 'AGENT_BUDGET_EXHAUSTED', summary: message, requiredSupport: 'Tiếp tục xử lý yêu cầu Express.' }, spamDetection: spamAssessment, aiTrace: { source: 'error', reason: 'AGENT_BUDGET_EXHAUSTED', elapsedMs: Date.now() - started, steps: trace } };
   } catch (error: any) {
-    return { reply: SUPPORT_MESSAGE, shippingInfo: info, quickReplies: [], source: 'error', handoverToOps: true, handoverContext: { reason: 'GEMINI_UNAVAILABLE', summary: message, requiredSupport: 'Nhân viên tiếp quản yêu cầu Express.' }, aiTrace: { source: 'error', reason: error?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT' : 'GEMINI_ERROR', elapsedMs: Date.now() - started, steps: trace } };
+    return { reply: SUPPORT_MESSAGE, shippingInfo: info, quickReplies: [], source: 'error', handoverToOps: true, handoverContext: { reason: 'GEMINI_UNAVAILABLE', summary: message, requiredSupport: 'Nhân viên tiếp quản yêu cầu Express.' }, spamDetection: spamAssessment, aiTrace: { source: 'error', reason: error?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT' : 'GEMINI_ERROR', elapsedMs: Date.now() - started, steps: trace } };
   }
 }

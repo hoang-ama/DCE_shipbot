@@ -8,6 +8,7 @@ coverage/
 .env
 .zalo_token.json
 .zalo_sessions.json
+.zalo_test_send_unlocks.json
 REF. DOC/
 
 *.sql

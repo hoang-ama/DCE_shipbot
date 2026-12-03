@@ -39,7 +39,7 @@ async function classifySelectionWithGemini(message:string,group:MainVertical|und
 }
 const initialQuestion:Record<SubVertical,string>={ride:'Anh/chị muốn đón xe ở đâu ạ?',rent:'Anh/chị muốn đón xe tại đâu ạ?',express:'Anh/chị cho em xin địa chỉ hoặc điểm lấy hàng cụ thể nhé.',truck:'Anh/chị muốn lấy hàng tại địa chỉ nào ạ?',tour:'Anh/chị đang quan tâm tour hoặc khách sạn ở đâu ạ?'};
 const legacyShipment=(i:any)=>Boolean(i.sender?.address||i.receiver?.address||i.cargo?.name||i.deliveryTime||i.isConfirmed||i.trackingCode);
-type RouteOptions={debug?:boolean;call?:ModelCall;channel?:'web'|'zalo';qwenDeadlineAt?:number};
+type RouteOptions={debug?:boolean;call?:ModelCall;channel?:'web'|'zalo';qwenDeadlineAt?:number;consecutiveSpamCount?:number};
 const vietnameseWords=new Set('anh chi em toi minh ban muon gui hang lay giao don dia chi diem o dau nao gi giay ho so thu phuong quan duong tinh thanh pho hn hcm ha noi ngay mai hom nay luc bao nhieu so dien thoai xin cho giup voi duoc khong ko co la cua tu den tai ve nhe nha da'.split(' '));
 const needsZaloLanguageNormalization=(message:string,history:any[])=>{
  const input=/\p{L}/u.test(message)?message:[...history].reverse().find((item:any)=>['user','customer'].includes(String(item?.role||item?.sender||'').toLowerCase())&&/\p{L}/u.test(String(item?.content||item?.text||'')))?.content||message;
@@ -192,7 +192,7 @@ async function routeConversationCore(message:string,history:any[]=[],current:any
  }
  let result:any;
  const qwenTimeoutMs=Math.max(1,Math.min(chatbotAI.qwen.timeoutMs,(options.qwenDeadlineAt||Date.now()+chatbotAI.qwen.timeoutMs)-Date.now()));
- if(service==='express')result=await expressStep(message,history,current,call,trace,qwenTimeoutMs,!zaloExpressOnly);
+ if(service==='express')result=await expressStep(message,history,current,call,trace,qwenTimeoutMs,!zaloExpressOnly,options.consecutiveSpamCount||0);
  else if(service==='ride')result=await rideStep(message,history,current,call,trace,qwenTimeoutMs);
  else if(service==='rent')result=await rentStep(message,history,current,call,trace,qwenTimeoutMs);
  else if(service==='truck')result=await truckStep(message,history,current,call,trace,qwenTimeoutMs);
@@ -208,7 +208,7 @@ async function routeConversationCore(message:string,history:any[]=[],current:any
   else reply=`${reply.trim()} Anh/chị có thể gọi nhân viên hỗ trợ Đi Chung qua số ${opsPhone} ạ.`;
  }
  const response=done(reply,{...result.shippingInfo,mainVertical:group,subVertical:service},result.quickReplies,source,'SERVICE_RESPONSE');
- return {...response,...(result.handoverToOps?{handoverToOps:true}:{}),...(result.suppressed?{suppressed:true}:{})};
+ return {...response,...(result.handoverToOps?{handoverToOps:true}:{}),...(result.suppressed?{suppressed:true}:{}),...(result.spamDetection?{spamDetection:result.spamDetection}:{}),...(result.pauseChat?{pauseChat:true}:{})};
 }
 export async function routeConversation(message:string,history:any[]=[],current:any={},options:RouteOptions={}):Promise<any>{
  const call=options.call||callGemini;

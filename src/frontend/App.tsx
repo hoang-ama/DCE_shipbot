@@ -592,7 +592,7 @@ export default function App() {
           const response = await fetch('/api/express-agent/playground', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: userText, history: historyPayload, currentInfo: experimentShippingInfo, debug: true }),
+            body: JSON.stringify({ experimentId, messageId: userMsg.id, message: userText, history: historyPayload, currentInfo: experimentShippingInfo, debug: true }),
             signal: AbortSignal.timeout(180_000),
           });
           const result = await response.json().catch(() => ({}));
@@ -616,6 +616,7 @@ export default function App() {
         return;
       }
       if (data.shippingInfo) setExperimentShippingInfo(data.shippingInfo);
+      if (data.paused && !data.reply) return;
       if (data.suppressed) return;
       setExperimentMessages(previous => [...previous, {
         id: `experiment-bot-${Date.now()}`, sender: 'bot', text: data.reply || 'Bot chưa tạo được phản hồi.',

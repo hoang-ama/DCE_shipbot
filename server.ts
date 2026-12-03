@@ -4,6 +4,7 @@ import './src/config/env';
 import { runtime } from './src/config/runtime';
 import express from 'express';
 import path from 'node:path';
+import fs from 'node:fs';
 import { port, host, liveZalo, allowRefresh, tokenMode, databaseEnabled } from './src/config/env';
 import { ROOT_DIR } from './src/config/paths';
 import { initPool, databaseState } from './src/database/connection';
@@ -52,10 +53,12 @@ import {
 } from './src/orchestrator/coordinator';
 import { createDispatchRouter } from './src/orchestrator/routes';
 import { logZaloEvent } from './src/modules/zalo/events';
+import { grantTestSendUnlock, hasTestSendUnlock, revokeTestSendUnlock, TEST_SEND_UNLOCK_MS } from './src/modules/zalo/test-send-unlock';
 import { recordCrmInteraction } from './src/modules/customer/service';
 import { isValidVNPhone } from './src/chatbot/extraction/express';
 import { errorDetail } from './src/chatbot/chains/trace';
 import { randomUUID } from 'node:crypto';
+import { applySpamAssessment, ensureConversationControl, getPauseReason, MAX_CONSECUTIVE_SPAM, MAX_CUSTOMER_MESSAGES, PAUSE_SUPPORT_REPLY, pauseConversation, recordCustomerMessage, withKeyedSerialLock } from './src/modules/conversation/control';
 
 // Web chat
 const chatRouter = Router();
@@ -72,6 +75,28 @@ type ChatJob = {
 };
 const chatJobs = new Map<string, ChatJob>();
 const chatRequestJobs = new Map<string, string>();
+type PlaygroundControl = { consecutiveSpamCount: number; customerMessageCount: number; isPaused: boolean; pauseReason: string | null; pausedAt: string | null; processedCustomerMessageIds: string[]; startedAt: number; expiresAt: number };
+const expressAgentPlaygroundSessions = new Map<string, PlaygroundControl>();
+const conversationLocks = new Map<string, Promise<void>>();
+const PLAYGROUND_SESSION_CACHE_FILE = path.join(ROOT_DIR, '.express_agent_sessions.json');
+let playgroundSessionsLoaded = false;
+function loadPlaygroundSessions() {
+  if (playgroundSessionsLoaded) return;
+  playgroundSessionsLoaded = true;
+  try {
+    if (!fs.existsSync(PLAYGROUND_SESSION_CACHE_FILE)) return;
+    const saved = JSON.parse(fs.readFileSync(PLAYGROUND_SESSION_CACHE_FILE, 'utf8'));
+    const now = Date.now();
+    for (const [id, raw] of Object.entries(saved || {})) {
+      const state = raw as PlaygroundControl;
+      if (state.expiresAt > now && Number.isFinite(state.customerMessageCount) && Array.isArray(state.processedCustomerMessageIds)) { ensureConversationControl(state); expressAgentPlaygroundSessions.set(id, state); }
+    }
+  } catch (error: any) { console.warn('[Express Agent Playground] Could not restore session-control cache:', error?.message || error); }
+}
+function savePlaygroundSessions() {
+  try { fs.writeFileSync(PLAYGROUND_SESSION_CACHE_FILE, JSON.stringify(Object.fromEntries(expressAgentPlaygroundSessions), null, 2), 'utf8'); }
+  catch (error: any) { console.warn('[Express Agent Playground] Could not persist session-control cache:', error?.message || error); }
+}
 
 /** Zalo acknowledges webhooks immediately; the pipeline itself falls back from Qwen to Gemini. */
 async function processZaloChatWithQwenWait(
@@ -80,10 +105,11 @@ async function processZaloChatWithQwenWait(
   history: any[],
   currentInfo: any,
   debug: boolean,
+  consecutiveSpamCount = 0,
 ) {
   const started = Date.now();
   const deadlineAt = started + CHAT_JOB_TIMEOUT_MS;
-  const result = await processChatPipeline(rawMessage, history, currentInfo, { debug, channel: 'zalo', qwenDeadlineAt: deadlineAt });
+  const result = await processChatPipeline(rawMessage, history, currentInfo, { debug, channel: 'zalo', qwenDeadlineAt: deadlineAt, consecutiveSpamCount });
   console.info(`[Zalo AI] request_id=${requestId} completed elapsed_ms=${Date.now() - started}`);
   return result;
 }
@@ -181,14 +207,58 @@ chatRouter.get('/api/chat/jobs/:jobId', (req: Request, res: Response) => {
 // Experimental Express Agent endpoint. Every external side effect is mocked here.
 chatRouter.post('/api/express-agent/playground', async (req: Request, res: Response) => {
   const { message, history = [], currentInfo = {} } = req.body || {};
+  const experimentId = String(req.body?.experimentId || '').trim();
+  const messageId = String(req.body?.messageId || '').trim();
   if (typeof message !== 'string' || !message.trim()) return res.status(400).json({ error: 'Message is required' });
+  if (!experimentId || !/^[a-zA-Z0-9_-]{1,100}$/.test(experimentId)) return res.status(400).json({ error: 'Valid experimentId is required' });
   try {
-    const result: any = await runExpressAgent({ message: message.trim(), history: Array.isArray(history) ? history : [], currentInfo, debug: true });
-    if (result.handoverToOps) {
-      result.reply = 'Em chưa đủ căn cứ để xử lý chính xác yêu cầu này. Trong hội thoại thật, hệ thống sẽ chuyển thông tin cho nhân viên; đây chỉ là mô phỏng nên chưa gửi tin cho Ops.';
-      result.handoverSimulated = true;
-    }
-    return res.json(result);
+    return await withKeyedSerialLock(conversationLocks, `playground:${experimentId}`, async () => {
+      loadPlaygroundSessions();
+      const now = Date.now();
+      for (const [id, state] of expressAgentPlaygroundSessions) if (state.expiresAt <= now) expressAgentPlaygroundSessions.delete(id);
+      let state = expressAgentPlaygroundSessions.get(experimentId);
+      if (!state) {
+        state = { consecutiveSpamCount: 0, customerMessageCount: 0, isPaused: false, pauseReason: null, pausedAt: null, processedCustomerMessageIds: [], startedAt: now, expiresAt: now + 24 * 60 * 60 * 1000 };
+        expressAgentPlaygroundSessions.set(experimentId, state);
+      }
+      const spamCountBefore = state.consecutiveSpamCount;
+      const messageCountBefore = state.customerMessageCount;
+      const traceSkip = (reason: string) => ({ node: 'session_control', status: 'info', reason, detail: { isPaused: state!.isPaused, pauseReason: state!.pauseReason, messageLimit: { count: state!.customerMessageCount, max: MAX_CUSTOMER_MESSAGES } } });
+      if (messageId && state.processedCustomerMessageIds.includes(messageId)) return res.json({ reply: '', shippingInfo: currentInfo, quickReplies: [], source: 'duplicate', paused: state.isPaused, aiTrace: { source: 'rule', steps: [traceSkip('DUPLICATE_MESSAGE_ID')] } });
+      if (messageId) state.processedCustomerMessageIds.push(messageId);
+      if (state.isPaused) {
+        savePlaygroundSessions();
+        console.info(`[CHAT_PAUSED_SKIP] playground=${experimentId} message_id=${messageId || 'none'} reason=${state.pauseReason}`);
+        return res.json({ reply: '', shippingInfo: currentInfo, quickReplies: [], source: 'paused', paused: true, aiTrace: { source: 'rule', steps: [traceSkip('CHAT_PAUSED_SKIP')] } });
+      }
+      if (state.customerMessageCount >= MAX_CUSTOMER_MESSAGES) {
+        pauseConversation(state, 'MESSAGE_LIMIT_REACHED');
+        savePlaygroundSessions();
+        console.info(`[CHAT_PAUSED_SKIP] playground=${experimentId} message_id=${messageId || 'none'} reason=MESSAGE_LIMIT_REACHED`);
+        return res.json({ reply: '', shippingInfo: currentInfo, quickReplies: [], source: 'paused', paused: true, aiTrace: { source: 'rule', steps: [traceSkip('CHAT_PAUSED_SKIP')] } });
+      }
+      state.customerMessageCount += 1;
+      savePlaygroundSessions();
+      const result: any = await runExpressAgent({ message: message.trim(), history: Array.isArray(history) ? history : [], currentInfo, debug: true, consecutiveSpamCount: spamCountBefore });
+      const spam = applySpamAssessment(state, result.spamDetection);
+      const reason = result.pauseChat ? 'CONSECUTIVE_SPAM_LIMIT' : getPauseReason(state);
+      const trace = result.aiTrace ||= { source: result.source || 'gemini', steps: [] };
+      trace.steps ||= [];
+      trace.steps.push({ node: 'session_control', status: reason ? 'ok' : spam.valid ? 'info' : 'error', reason: reason || (spam.valid ? 'SESSION_CONTINUES' : 'NO_VALID_GEMINI_ASSESSMENT'), detail: { spamDetection: { isSpam: spam.isSpam, reason: spam.reason, countBefore: spam.countBefore, countAfter: spam.countAfter }, messageLimit: { count: state.customerMessageCount, max: MAX_CUSTOMER_MESSAGES, countBefore: messageCountBefore }, sessionControl: { isPaused: Boolean(reason), pauseReason: reason || null } } });
+      if (reason) {
+        pauseConversation(state, reason);
+        savePlaygroundSessions();
+        result.reply = PAUSE_SUPPORT_REPLY;
+        result.pauseChat = true;
+        console.info(`[Express Agent Playground] Paused experiment=${experimentId} reason=${reason}`);
+      }
+      savePlaygroundSessions();
+      if (result.handoverToOps && !result.pauseChat) {
+        result.reply = 'Em chưa đủ căn cứ để xử lý chính xác yêu cầu này. Trong hội thoại thật, hệ thống sẽ chuyển thông tin cho nhân viên; đây chỉ là mô phỏng nên chưa gửi tin cho Ops.';
+        result.handoverSimulated = true;
+      }
+      return res.json(result);
+    });
   } catch (error: any) {
     return res.status(500).json({ error: 'EXPRESS_AGENT_ERROR', message: error?.message || 'Agent failed' });
   }
@@ -287,27 +357,6 @@ const messageRouter = Router();
 // Explicitly opt in to live-Zalo internal preview. This mode never replies to
 // the customer; Agent output is sent only to the configured Ops account.
 const EXPRESS_AGENT_INTERNAL_PREVIEW = process.env.EXPRESS_AGENT_INTERNAL_PREVIEW === 'true';
-const OPS_TEST_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
-type OpsTestSession = { userIds: Set<string>; history: any[]; currentInfo: any; lastActivity: number };
-const opsTestSessions = new Map<string, OpsTestSession>();
-
-function findOpsTestSession(userIds: string[]) {
-  for (const id of userIds) {
-    const session = opsTestSessions.get(id);
-    if (session) return session;
-  }
-  return undefined;
-}
-
-function removeOpsTestSession(session: OpsTestSession) {
-  for (const id of session.userIds) opsTestSessions.delete(id);
-}
-
-function isConfiguredOps(userIds: string[]) {
-  const opsUserId = String(supplierState.dceOpsUserId || '').trim();
-  return Boolean(opsUserId && userIds.includes(opsUserId));
-}
-
 function shouldPreviewExpressAgent(session: any, text: string): boolean {
   if (!EXPRESS_AGENT_INTERNAL_PREVIEW) return false;
   const info = session?.currentInfo || {};
@@ -319,7 +368,13 @@ function shouldPreviewExpressAgent(session: any, text: string): boolean {
 messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
   const { event_name, user_id_by_app, sender, recipient, message } = req.body || {};
   const userId = String(user_id_by_app || sender?.id || '').trim();
-  const userText = message?.text;
+  const rawUserText = message?.text;
+  const isInboundUserEvent = typeof event_name === 'string' && /^user_send_(?:text|image|file|sticker|video|gif|audio|voice)$/i.test(event_name);
+  const userText = typeof rawUserText === 'string' && rawUserText.trim()
+    ? rawUserText
+    : isInboundUserEvent
+      ? '[Khách gửi hình ảnh/tệp đính kèm; hệ thống chưa trích xuất được nội dung]'
+      : undefined;
   const replyToMsgId = message?.reply_to?.msg_id ? String(message.reply_to.msg_id) : undefined;
 
   // Acknowledge Zalo immediately to prevent retries (timeout is 3s on Zalo)
@@ -335,7 +390,7 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
     console.warn(`[Human Handover] Unrecognized OA outbound event name: ${event_name}`);
   }
 
-  if (event_name === 'user_send_text' && userId && userText) {
+  if (isInboundUserEvent && userId && userText) {
     if (isDuplicateInboundZaloMessage(userId, message?.msg_id)) {
       console.info(`[Zalo OA] Ignored duplicate inbound message ${String(message?.msg_id)}`);
       return;
@@ -345,6 +400,7 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
     // Linking it would make every customer appear aliased to a linked Ops/supplier account.
     linkZaloIds(user_id_by_app, sender?.id);
     const allLinkedIds = getLinkedZaloIds(userId);
+    await withKeyedSerialLock(conversationLocks, `zalo:${[...allLinkedIds].sort().join('|')}`, async () => {
     logZaloEvent('incoming_webhook', `Khách hàng ${userId} nhắn: "${userText}"`, {
       event_name,
       userId,
@@ -355,71 +411,30 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
     console.log(`[Zalo OA] Incoming message from user ${userId}: ${userText}`);
     try {
       const trimmed = userText.trim();
-      const isOps = isConfiguredOps(allLinkedIds);
       const testCommand = trimmed.toLocaleLowerCase('en-US');
 
-      // Only the configured Ops Zalo identity can enter or exit the isolated
-      // test session. Test state is in-memory and expires after 30 minutes idle.
-      if (isOps && testCommand === '#test') {
-        const previous = findOpsTestSession(allLinkedIds);
-        if (previous) removeOpsTestSession(previous);
-        const session: OpsTestSession = {
-          userIds: new Set(allLinkedIds),
-          history: [],
-          currentInfo: {},
-          lastActivity: Date.now(),
-        };
-        for (const id of session.userIds) opsTestSessions.set(id, session);
-        await sendZaloOAReply(userId, '🧪 Đã bật chế độ TEST trong 30 phút tính từ hoạt động gần nhất. Tin nhắn tiếp theo sẽ được xử lý như khách Express. Không tạo đơn thật, không gửi báo giá/đơn cho Supplier hoặc Ops khác. Gửi #endtest để kết thúc.');
-        console.info(`[Ops Test] Started for ops=${userId}; idle_timeout_ms=${OPS_TEST_IDLE_TIMEOUT_MS}`);
+      // #test grants this Zalo user a 30-minute exception to the global outbound
+      // switch. Incoming webhooks remain enabled, and their messages use the
+      // normal customer conversation pipeline.
+      if (testCommand === '#test') {
+        const expiresAt = grantTestSendUnlock(allLinkedIds);
+        await sendZaloOAReply(userId, 'Đã mở quyền trò chuyện thử nghiệm trong 30 phút. Tin nhắn của anh/chị sẽ được xử lý như hội thoại khách hàng bình thường.');
+        console.info(`[Zalo Test Unlock] Started user=${userId}; expires_at=${new Date(expiresAt).toISOString()}; window_ms=${TEST_SEND_UNLOCK_MS}`);
         return;
       }
 
-      if (isOps && testCommand === '#endtest') {
-        const activeTest = findOpsTestSession(allLinkedIds);
-        if (activeTest) removeOpsTestSession(activeTest);
-        await sendZaloOAReply(userId, activeTest ? 'Đã kết thúc chế độ TEST. Tin nhắn tiếp theo của tài khoản Ops sẽ không được chuyển vào bot khách hàng.' : 'Chế độ TEST hiện không bật.');
-        console.info(`[Ops Test] Ended for ops=${userId}; was_active=${Boolean(activeTest)}`);
+      if (testCommand === '#endtest') {
+        await sendZaloOAReply(userId, 'Đã kết thúc quyền trò chuyện thử nghiệm.');
+        revokeTestSendUnlock(allLinkedIds);
+        console.info(`[Zalo Test Unlock] Ended user=${userId}`);
         return;
       }
 
-      const activeTest = isOps ? findOpsTestSession(allLinkedIds) : undefined;
-      if (activeTest) {
-        if (Date.now() - activeTest.lastActivity >= OPS_TEST_IDLE_TIMEOUT_MS) {
-          removeOpsTestSession(activeTest);
-          await sendZaloOAReply(userId, 'Chế độ TEST đã tự kết thúc sau 30 phút không hoạt động. Gửi #test để bắt đầu phiên mới.');
-          console.info(`[Ops Test] Expired for ops=${userId}`);
-          return;
-        }
-
-        activeTest.lastActivity = Date.now();
-        try {
-          const testResult = await runExpressAgent({
-            message: userText,
-            history: activeTest.history,
-            currentInfo: activeTest.currentInfo,
-            debug: false,
-          });
-          activeTest.history.push({ role: 'user', content: userText });
-          activeTest.currentInfo = testResult.shippingInfo || activeTest.currentInfo;
-          const testReply = testResult.reply || (testResult.handoverToOps
-            ? `🧪 Agent yêu cầu Ops tiếp quản trong phiên test. Lý do: ${testResult.handoverContext?.reason || 'Chưa đủ căn cứ'}. ${testResult.handoverContext?.requiredSupport || ''}`.trim()
-            : 'Em chưa tạo được phản hồi trong lượt test này.');
-          activeTest.history.push({ role: 'model', content: testReply });
-          activeTest.lastActivity = Date.now();
-          await sendZaloOAReply(userId, testReply);
-          console.info(`[Ops Test] Replied to ops=${userId}; customer_and_partner_side_effects=disabled`);
-        } catch (error: any) {
-          console.error(`[Ops Test] Failed for ops=${userId}:`, error?.message || error);
-          await sendZaloOAReply(userId, 'Phiên TEST gặp lỗi khi gọi Agent. Không có đơn hoặc thông báo đối tác nào được gửi. Bạn có thể thử lại hoặc gửi #endtest.');
-        }
-        return;
-      }
-
-      if (await handleSupplierCommand(userId, trimmed)) return;
+      const testUnlocked = allLinkedIds.some((id) => hasTestSendUnlock(id));
+      if (!testUnlocked && await handleSupplierCommand(userId, trimmed)) return;
 
       // 2. ĐỐI TÁC ĐIỀU PHỐI (DCE OPS CẤP 1 HOẶC CSĐT CẤP 2) PHẢN HỒI BÁO GIÁ / HỎI LẠI / TỪ CHỐI / SĐT TÀI XẾ
-      const partnerResult = await handlePartnerZaloMessage({
+      const partnerResult = testUnlocked ? { handled: false } : await handlePartnerZaloMessage({
         userIds: allLinkedIds,
         primaryUserId: userId,
         messageText: trimmed,
@@ -437,7 +452,7 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
           .map((id) => String(id || '').trim())
           .filter(Boolean)
       );
-      if (allLinkedIds.some((id) => configuredStaffIds.has(id))) {
+      if (!testUnlocked && allLinkedIds.some((id) => configuredStaffIds.has(id))) {
         console.info(`[Staff Message] Ignored unmatched message from linked Ops/Supplier account ${userId}`);
         return;
       }
@@ -450,6 +465,36 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
       });
 
       const now = Date.now();
+      ensureConversationControl(session);
+      const messageId = String(message?.msg_id || '').trim();
+      if (messageId && session.processedCustomerMessageIds.includes(messageId)) {
+        console.info(`[Zalo OA] Ignored persisted duplicate customer message ${messageId} for ${userId}`);
+        return;
+      }
+      if (!session.isPaused && session.customerMessageCount >= MAX_CUSTOMER_MESSAGES) {
+        if (messageId) session.processedCustomerMessageIds.push(messageId);
+        pauseConversation(session, 'MESSAGE_LIMIT_REACHED');
+        session.lastActive = now; session.lastCustomerMessageAt = now;
+        session.history.push({ role: 'user', content: userText }, { role: 'model', content: PAUSE_SUPPORT_REPLY });
+        await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
+        saveSessionsCache();
+        await sendZaloOAReply(userId, PAUSE_SUPPORT_REPLY);
+        await recordCrmInteraction(userId, 'bot', PAUSE_SUPPORT_REPLY, session.currentInfo, 'ShipBot AI (Phiên đã tạm dừng)', session.sessionId, { source: 'rule', steps: [{ node: 'session_control', status: 'ok', reason: 'MESSAGE_LIMIT_RECOVERY', detail: { messageLimit: { count: session.customerMessageCount, max: MAX_CUSTOMER_MESSAGES }, sessionControl: { isPaused: true, pauseReason: session.pauseReason } } }] });
+        console.info(`[Chat Pause] customer=${userId} reason=MESSAGE_LIMIT_RECOVERY message_count=${session.customerMessageCount}; notice_sent=true`);
+        return;
+      }
+      const countResult = recordCustomerMessage(session, messageId);
+      if (countResult.duplicate) return;
+      if (session.isPaused) {
+        session.lastActive = now; session.lastCustomerMessageAt = now;
+        session.history.push({ role: 'user', content: userText });
+        await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
+        saveSessionsCache();
+        console.info(`[CHAT_PAUSED_SKIP] customer=${userId} message_id=${messageId || 'none'} reason=${session.pauseReason}`);
+        return;
+      }
+      if (!countResult.counted) return;
+      saveSessionsCache();
       const pauseUntil = await getHumanPauseUntil(allLinkedIds);
       if (pauseUntil && pauseUntil > now) {
         const renewedUntil = now + HUMAN_PAUSE_MS;
@@ -461,6 +506,7 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
         session.idleFollowUpSent = true;
         await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
         await setHumanPauseUntil(allLinkedIds, renewedUntil);
+        if (session.customerMessageCount >= MAX_CUSTOMER_MESSAGES) pauseConversation(session, 'MESSAGE_LIMIT_REACHED');
         saveSessionsCache();
         console.info(`[Human Handover] Bot paused for customer=${userId} until=${new Date(renewedUntil).toISOString()} after customer activity.`);
         return;
@@ -534,17 +580,22 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
       });
       if (orchestratorResult.handled) {
         session.history.push({ role: 'user', content: userText });
-        if (orchestratorResult.customerMessage) {
-          session.history.push({ role: 'model', content: orchestratorResult.customerMessage });
+        const limitPause = getPauseReason(session);
+        if (limitPause) pauseConversation(session, limitPause);
+        if (orchestratorResult.customerMessage || limitPause) {
+          const customerReply = limitPause ? PAUSE_SUPPORT_REPLY : String(orchestratorResult.customerMessage || '');
+          session.history.push({ role: 'model', content: customerReply });
           session.lastBotMessageAt = Date.now();
-          await sendZaloOAReply(userId, orchestratorResult.customerMessage);
+          if (limitPause) { session.idleFollowUpSent = true; console.info(`[Chat Pause] customer=${userId} reason=${limitPause} message_count=${session.customerMessageCount}; notice_sent=true`); }
+          await sendZaloOAReply(userId, customerReply);
           await recordCrmInteraction(
             userId,
             'bot',
-            orchestratorResult.customerMessage,
+            customerReply,
             orchestratorResult.order?.shippingInfo || session.currentInfo,
             'ShipBot AI CSKH',
-            session.sessionId
+            session.sessionId,
+            limitPause ? { source: 'rule', steps: [{ node: 'session_control', status: 'ok', reason: limitPause, detail: { messageLimit: { count: session.customerMessageCount, max: MAX_CUSTOMER_MESSAGES }, sessionControl: { isPaused: true, pauseReason: limitPause } } }] } : undefined
           );
         }
         saveSessionsCache();
@@ -558,13 +609,16 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
           ? await handleCustomerClosingWorkflow(userId, userText)
           : null;
       if (closingReply) {
+        const limitPause = getPauseReason(session);
+        if (limitPause) pauseConversation(session, limitPause);
+        const customerReply = limitPause ? PAUSE_SUPPORT_REPLY : closingReply;
         session.history.push({ role: 'user', content: userText });
-        session.history.push({ role: 'model', content: closingReply });
-        session.lastActive = Date.now();
-        session.lastBotMessageAt = Date.now();
+        session.history.push({ role: 'model', content: customerReply });
+        session.lastActive = Date.now(); session.lastBotMessageAt = Date.now();
+        if (limitPause) session.idleFollowUpSent = true;
         saveSessionsCache();
-        await sendZaloOAReply(userId, closingReply);
-        await recordCrmInteraction(userId, 'bot', closingReply, session.currentInfo, 'ShipBot AI CSKH', session.sessionId);
+        await sendZaloOAReply(userId, customerReply);
+        await recordCrmInteraction(userId, 'bot', customerReply, session.currentInfo, 'ShipBot AI CSKH', session.sessionId);
         return;
       }
 
@@ -575,9 +629,11 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
         session.history,
         session.currentInfo,
         true, // CRM's internal AI trace viewer needs sanitized node payloads.
+        session.consecutiveSpamCount,
       );
 
-      if (result.handoverToOps) {
+      const willPauseAfterTurn = Boolean(result.pauseChat || session.customerMessageCount >= MAX_CUSTOMER_MESSAGES || (result.spamDetection?.isSpam === true && session.consecutiveSpamCount + 1 >= MAX_CONSECUTIVE_SPAM));
+      if (result.handoverToOps && !willPauseAfterTurn) {
         const opsUserId = supplierState.dceOpsUserId;
         let opsNotified = false;
         if (opsUserId) {
@@ -601,6 +657,29 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
         console.info(`[Zalo OA] Post-quote handover customer=${userId} ops_notified=${opsNotified}`);
       }
 
+      result.aiTrace ||= { source: result.source || 'rule', steps: [] };
+      result.aiTrace.steps ||= [];
+      const spam = applySpamAssessment(session, result.spamDetection);
+      const pauseReason = result.pauseChat ? 'CONSECUTIVE_SPAM_LIMIT' : getPauseReason(session);
+      result.aiTrace.steps.push({
+        node: 'session_control', status: pauseReason ? 'ok' : spam.valid ? 'info' : 'error',
+        reason: pauseReason || (spam.valid ? 'SESSION_CONTINUES' : 'NO_VALID_GEMINI_ASSESSMENT'),
+        detail: { spamDetection: { isSpam: spam.isSpam, reason: spam.reason, countBefore: spam.countBefore, countAfter: spam.countAfter }, messageLimit: { count: session.customerMessageCount, max: MAX_CUSTOMER_MESSAGES }, sessionControl: { isPaused: Boolean(pauseReason), pauseReason: pauseReason || null } },
+      });
+      if (pauseReason) {
+        pauseConversation(session, pauseReason);
+        session.idleFollowUpSent = true;
+        session.currentInfo = result.shippingInfo;
+        session.history.push({ role: 'user', content: userText });
+        session.history.push({ role: 'model', content: PAUSE_SUPPORT_REPLY });
+        session.lastActive = Date.now(); session.lastBotMessageAt = Date.now();
+        result.aiTrace.steps.push({ node: 'session_pause', status: 'ok', reason: pauseReason, detail: { messageSentOnce: true, pausedAt: session.pausedAt, scope: 'FIXED_24H_SESSION' } });
+        saveSessionsCache();
+        await sendZaloOAReply(userId, PAUSE_SUPPORT_REPLY);
+        await recordCrmInteraction(userId, 'bot', PAUSE_SUPPORT_REPLY, result.shippingInfo, 'ShipBot AI (Phiên đã tạm dừng)', session.sessionId, result.aiTrace);
+        console.info(`[Chat Pause] customer=${userId} reason=${pauseReason} message_count=${session.customerMessageCount} spam_count=${session.consecutiveSpamCount}; notice_sent=true`);
+        return;
+      }
       if (result.suppressed) {
         session.history.push({ role: 'user', content: userText });
         session.currentInfo = result.shippingInfo;
@@ -623,6 +702,7 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
       logZaloEvent('error', `Lỗi xử lý tin nhắn của user ${userId}: ${err?.message}`);
       console.error('[Zalo OA] Error processing chat reply:', err?.message);
     }
+    });
   }
 });
 
@@ -634,7 +714,7 @@ setInterval(async () => {
 
   for (const [uid, sess] of zaloUserSessions.entries()) {
     if (uid === supplierState.dceOpsUserId || uid === supplierState.defaultSupplierUserId) continue;
-    if (sess.humanTakeover || sess.idleFollowUpSent || sess.currentInfo?.isComplete) continue;
+    if (sess.humanTakeover || sess.isPaused || sess.idleFollowUpSent || sess.currentInfo?.isComplete) continue;
     if (isSessionExpired24h(sess, now)) continue;
     if (!sess.history || sess.history.length === 0) continue;
 

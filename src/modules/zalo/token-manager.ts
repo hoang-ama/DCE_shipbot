@@ -1,11 +1,11 @@
-import { allowRefresh, tokenMode, liveZalo } from "../../config/env";
+import { allowRefresh, tokenMode } from "../../config/env";
 import fs from 'fs';
 import { TOKEN_CACHE_FILE, tokenState } from './state';
 import { databaseState } from '../../database/connection';
 import { logZaloEvent } from './events';
 
 export function loadTokenCache() {
-  if (!liveZalo || tokenMode !== "local_owner") return;
+  if (tokenMode !== "local_owner") return;
 try {
   if (fs.existsSync(TOKEN_CACHE_FILE)) {
     const cached = JSON.parse(fs.readFileSync(TOKEN_CACHE_FILE, 'utf-8'));
@@ -22,7 +22,7 @@ try {
 }
 
 export async function saveTokenCache(accessToken: string, refreshToken?: string) {
-  if (!liveZalo || tokenMode !== 'local_owner') throw new Error('Not the token owner');
+  if (tokenMode !== 'local_owner') throw new Error('Not the token owner');
   const now = new Date().toISOString();
   const data = { access_token: accessToken, refresh_token: refreshToken, updated_at: now };
   // Preserve a local recovery copy in case the OAuth refresh succeeds but PostgreSQL fails.

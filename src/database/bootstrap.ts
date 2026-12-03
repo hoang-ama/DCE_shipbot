@@ -38,7 +38,7 @@ export async function initDatabaseAndRestore() {
     }
 
     // 1. Restore tokens from PostgreSQL
-    if (liveZalo && tokenMode === "local_owner") {
+    if (tokenMode === "local_owner") {
     const tokenRes = await databaseState.dbPool.query(`SELECT access_token, refresh_token, updated_at FROM zalo_auth WHERE id = 'default' LIMIT 1`);
     if (tokenRes.rows.length > 0) {
       const row = tokenRes.rows[0];

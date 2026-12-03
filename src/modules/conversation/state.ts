@@ -16,6 +16,13 @@ export interface ZaloUserSession {
   lastBotMessageAt?: number;
   lastCustomerMessageAt?: number;
   idleFollowUpSent?: boolean;
+  consecutiveSpamCount: number;
+  customerMessageCount: number;
+  isPaused: boolean;
+  pauseReason: string | null;
+  pausedAt: string | null;
+  /** Message IDs persisted for the lifetime of this fixed 24-hour session. */
+  processedCustomerMessageIds: string[];
 }
 
 export const zaloUserSessions = new Map<string, ZaloUserSession>();

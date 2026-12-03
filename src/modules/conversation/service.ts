@@ -5,6 +5,7 @@ import { databaseState } from '../../database/connection';
 import { getLinkedZaloIds } from '../zalo/outbound-tracking';
 import { inMemoryCustomers } from '../customer/state';
 import { logZaloEvent } from '../zalo/events';
+import { ensureConversationControl } from './control';
 
 export function generateChatSessionId(): string {
   const date = new Date();
@@ -58,7 +59,9 @@ export function ensureActiveChatSession(
             currentInfo: cust.shipping_info || {},
             lastActive: cust.last_interaction ? new Date(cust.last_interaction).getTime() : startedMs,
             humanTakeover: Boolean(cust.human_takeover),
+            consecutiveSpamCount: 0, customerMessageCount: 0, isPaused: false, pauseReason: null, pausedAt: null, processedCustomerMessageIds: [],
           };
+          ensureConversationControl(existing);
           zaloUserSessions.set(userId, existing);
           break;
         }
@@ -67,6 +70,7 @@ export function ensureActiveChatSession(
   }
 
   if (existing && !isSessionExpired24h(existing, now)) {
+    ensureConversationControl(existing);
     if (!existing.sessionId) existing.sessionId = generateChatSessionId();
     if (!existing.sessionStartedAt) existing.sessionStartedAt = existing.lastActive || now;
     if (!zaloUserSessions.has(userId)) {
@@ -87,6 +91,7 @@ export function ensureActiveChatSession(
     humanTakeoverBy: options?.forceHumanTakeover ? options.humanTakeoverBy : undefined,
     humanTakeoverAt: options?.forceHumanTakeover ? now : undefined,
     idleFollowUpSent: Boolean(options?.forceHumanTakeover),
+    consecutiveSpamCount: 0, customerMessageCount: 0, isPaused: false, pauseReason: null, pausedAt: null, processedCustomerMessageIds: [],
   };
   zaloUserSessions.set(userId, fresh);
 
@@ -128,6 +133,7 @@ export function loadSessionsCache() {
       for (const [k, v] of Object.entries(obj)) {
         const sess = v as ZaloUserSession;
         if (!zaloUserSessions.has(k) && !isSessionExpired24h(sess, now)) {
+          ensureConversationControl(sess);
           zaloUserSessions.set(k, sess);
         }
       }

@@ -3,12 +3,15 @@ import { tokenState } from './state';
 import { logZaloEvent } from './events';
 import { markBotSentMessage, markBotSentMessageId } from './outbound-tracking';
 import { refreshZaloAccessToken } from './token-manager';
+import { hasTestSendUnlock } from './test-send-unlock';
 
 export async function sendZaloOAReplyWithMeta(
   userId: string,
   replyText: string
 ): Promise<{ success: boolean; messageId?: string }> {
-  if (!liveZalo) { console.info("[Zalo DRY RUN] outbound skipped"); return { success: false }; }
+  const testUnlocked = hasTestSendUnlock(userId);
+  if (!liveZalo && !testUnlocked) { console.info(`[Zalo DRY RUN] outbound skipped user=${userId}; live_send_disabled=true`); return { success: false }; }
+  if (!liveZalo && testUnlocked) console.info(`[Zalo TEST UNLOCK] outbound allowed user=${userId}`);
   const token = tokenState.currentZaloAccessToken || process.env.ZALO_OA_ACCESS_TOKEN || '';
   if (!token) {
     const msg = 'ZALO_OA_ACCESS_TOKEN bị trống, không thể gửi tin nhắn';
