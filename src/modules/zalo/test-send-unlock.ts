@@ -3,6 +3,8 @@ import path from 'node:path';
 import { ROOT_DIR } from '../../config/paths';
 
 export const TEST_SEND_UNLOCK_MS = 30 * 60 * 1000;
+// Temporary production safety switch: set true to restore #test / #endtest unlocks.
+export const TEST_SEND_UNLOCK_ENABLED = false;
 const UNLOCK_CACHE_FILE = path.join(ROOT_DIR, '.zalo_test_send_unlocks.json');
 const unlocks = new Map<string, number>();
 
@@ -39,6 +41,7 @@ try {
 }
 
 export function grantTestSendUnlock(userIds: string[], now = Date.now()): number {
+  if (!TEST_SEND_UNLOCK_ENABLED) return now;
   const expiresAt = now + TEST_SEND_UNLOCK_MS;
   for (const userId of new Set(userIds.map((id) => String(id || '').trim()).filter(Boolean))) {
     unlocks.set(userId, expiresAt);
@@ -56,6 +59,7 @@ export function revokeTestSendUnlock(userIds: string[]): void {
 }
 
 export function hasTestSendUnlock(userId: string, now = Date.now()): boolean {
+  if (!TEST_SEND_UNLOCK_ENABLED) return false;
   prune(now);
   return (unlocks.get(String(userId || '').trim()) || 0) > now;
 }
