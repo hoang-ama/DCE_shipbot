@@ -43,12 +43,17 @@ services:
       ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}
       ZALO_OA_ACCESS_TOKEN: ${ZALO_OA_ACCESS_TOKEN:-}
       ZALO_REFRESH_TOKEN: ${ZALO_REFRESH_TOKEN:-}
+      ZALO_WEBHOOK_FORWARD_URL: ${ZALO_WEBHOOK_FORWARD_URL:-}
+      ZALO_WEBHOOK_RELAY_SECRET: ${ZALO_WEBHOOK_RELAY_SECRET:-}
       # QWEN_LOCAL_URL remains as a compatibility alias for older app builds.
       QWEN_LOCAL_URL: ${QWEN_LOCAL_URL:-http://qwen:8765}
       QWEN_VPS_URL: ${QWEN_VPS_URL:-http://qwen:8765}
       QWEN_VPS_TOKEN: ${QWEN_VPS_TOKEN:-}
       QWEN_DESKTOP_URL: ${QWEN_DESKTOP_URL:-}
       QWEN_DESKTOP_TOKEN: ${QWEN_DESKTOP_TOKEN:-}
+    networks:
+      default: {}
+      dce-webhook-relay: {}
 
   qwen:
     build:
@@ -70,6 +75,11 @@ services:
       timeout: 7s
       start_period: 20m
       retries: 5
+
+networks:
+  dce-webhook-relay:
+    external: true
+    name: dce-webhook-relay
 
 volumes:
   pg_data:

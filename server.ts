@@ -53,7 +53,7 @@ import {
 } from './src/orchestrator/coordinator';
 import { createDispatchRouter } from './src/orchestrator/routes';
 import { logZaloEvent } from './src/modules/zalo/events';
-import { grantTestSendUnlock, hasTestSendUnlock, revokeTestSendUnlock, TEST_SEND_UNLOCK_MS } from './src/modules/zalo/test-send-unlock';
+import { grantTestSendUnlock, hasTestSendUnlock, revokeTestSendUnlock, TEST_SEND_UNLOCK_ENABLED, TEST_SEND_UNLOCK_MS } from './src/modules/zalo/test-send-unlock';
 import { recordCrmInteraction } from './src/modules/customer/service';
 import { isValidVNPhone } from './src/chatbot/extraction/express';
 import { errorDetail } from './src/chatbot/chains/trace';
@@ -353,6 +353,39 @@ function isDuplicateInboundZaloMessage(userId: string, rawMessageId: unknown): b
   return false;
 }
 
+const ZALO_WEBHOOK_FORWARD_URL = (process.env.ZALO_WEBHOOK_FORWARD_URL || '').trim();
+const ZALO_WEBHOOK_RELAY_SECRET = (process.env.ZALO_WEBHOOK_RELAY_SECRET || '').trim();
+
+async function forwardZaloWebhookToRelay(payload: unknown): Promise<boolean> {
+  if (!ZALO_WEBHOOK_RELAY_SECRET) {
+    console.error('[Zalo Webhook Relay] Forwarding is configured but ZALO_WEBHOOK_RELAY_SECRET is empty.');
+    return false;
+  }
+
+  try {
+    const response = await fetch(ZALO_WEBHOOK_FORWARD_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${ZALO_WEBHOOK_RELAY_SECRET}`,
+      },
+      body: JSON.stringify(payload),
+      // Keep the upstream Zalo webhook inside its response deadline. A failure
+      // returns 503 so Zalo can retry delivery instead of silently losing it.
+      signal: AbortSignal.timeout(2200),
+    });
+    if (!response.ok) {
+      console.error(`[Zalo Webhook Relay] Receiver returned HTTP ${response.status}.`);
+      return false;
+    }
+    console.info(`[Zalo Webhook Relay] Forwarded event successfully; status=${response.status}`);
+    return true;
+  } catch (error: any) {
+    console.error(`[Zalo Webhook Relay] Forward failed; error=${error?.cause?.code || error?.name || 'Error'}: ${error?.message || 'unknown'}`);
+    return false;
+  }
+}
+
 const messageRouter = Router();
 // Explicitly opt in to live-Zalo internal preview. This mode never replies to
 // the customer; Agent output is sent only to the configured Ops account.
@@ -377,7 +410,15 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
       : undefined;
   const replyToMsgId = message?.reply_to?.msg_id ? String(message.reply_to.msg_id) : undefined;
 
-  // Acknowledge Zalo immediately to prevent retries (timeout is 3s on Zalo)
+  // In relay mode, acknowledge only after the internal receiver accepts the event.
+  // If relay delivery fails, return 503 so the sender can retry instead of dropping it.
+  if (ZALO_WEBHOOK_FORWARD_URL) {
+    const forwarded = await forwardZaloWebhookToRelay(req.body);
+    if (!forwarded) return res.status(503).json({ error: 1, message: 'Webhook relay unavailable' });
+    return res.status(200).json({ error: 0, message: 'Forwarded' });
+  }
+
+  // Legacy direct-processing mode acknowledges immediately to prevent Zalo retries.
   res.status(200).json({ error: 0, message: 'Received' });
 
   // OA intervention events address a customer, so their recipient IDs are safe aliases for that customer.
@@ -413,20 +454,20 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
       const trimmed = userText.trim();
       const testCommand = trimmed.toLocaleLowerCase('en-US');
 
-      // #test grants this Zalo user a 30-minute exception to the global outbound
-      // switch. Incoming webhooks remain enabled, and their messages use the
-      // normal customer conversation pipeline.
-      if (testCommand === '#test') {
-        const expiresAt = grantTestSendUnlock(allLinkedIds);
-        await sendZaloOAReply(userId, 'Đã mở quyền trò chuyện thử nghiệm trong 30 phút. Tin nhắn của anh/chị sẽ được xử lý như hội thoại khách hàng bình thường.');
-        console.info(`[Zalo Test Unlock] Started user=${userId}; expires_at=${new Date(expiresAt).toISOString()}; window_ms=${TEST_SEND_UNLOCK_MS}`);
-        return;
-      }
-
-      if (testCommand === '#endtest') {
-        await sendZaloOAReply(userId, 'Đã kết thúc quyền trò chuyện thử nghiệm.');
-        revokeTestSendUnlock(allLinkedIds);
-        console.info(`[Zalo Test Unlock] Ended user=${userId}`);
+      if (testCommand === '#test' || testCommand === '#endtest') {
+        if (!TEST_SEND_UNLOCK_ENABLED) {
+          console.info(`[Zalo Test Unlock] Ignored disabled command user=${userId}; command=${testCommand}`);
+          return;
+        }
+        if (testCommand === '#test') {
+          const expiresAt = grantTestSendUnlock(allLinkedIds);
+          await sendZaloOAReply(userId, 'Đã mở quyền trò chuyện thử nghiệm trong 30 phút. Tin nhắn của anh/chị sẽ được xử lý như hội thoại khách hàng bình thường.');
+          console.info(`[Zalo Test Unlock] Started user=${userId}; expires_at=${new Date(expiresAt).toISOString()}; window_ms=${TEST_SEND_UNLOCK_MS}`);
+        } else {
+          await sendZaloOAReply(userId, 'Đã kết thúc quyền trò chuyện thử nghiệm.');
+          revokeTestSendUnlock(allLinkedIds);
+          console.info(`[Zalo Test Unlock] Ended user=${userId}`);
+        }
         return;
       }
 
