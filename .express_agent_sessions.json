@@ -1,81 +1,14 @@
 {
-  "experiment-1796288793735-6nd4y": {
+  "experiment-1796444609161": {
     "consecutiveSpamCount": 0,
-    "customerMessageCount": 3,
+    "customerMessageCount": 1,
     "isPaused": false,
     "pauseReason": null,
     "pausedAt": null,
     "processedCustomerMessageIds": [
-      "experiment-user-1796289394608-qnfwsx",
-      "experiment-user-1796289546850-sr012g",
-      "experiment-user-1796289560159-yepsl2"
+      "experiment-user-1796444837342-wiiu9x"
     ],
-    "startedAt": 1796289394680,
-    "expiresAt": 1796375794680
-  },
-  "experiment-1796289578075-wm129": {
-    "consecutiveSpamCount": 0,
-    "customerMessageCount": 3,
-    "isPaused": false,
-    "pauseReason": null,
-    "pausedAt": null,
-    "processedCustomerMessageIds": [
-      "experiment-user-1796289677722-1rhs7f",
-      "experiment-user-1796289684538-6qut4h",
-      "experiment-user-1796289699043-c7u5af"
-    ],
-    "startedAt": 1796289677729,
-    "expiresAt": 1796376077729
-  },
-  "experiment-1796290112053-s449a": {
-    "consecutiveSpamCount": 0,
-    "customerMessageCount": 10,
-    "isPaused": false,
-    "pauseReason": null,
-    "pausedAt": null,
-    "processedCustomerMessageIds": [
-      "experiment-user-1796291738622-1zwobf",
-      "experiment-user-1796291763476-49dlqe",
-      "experiment-user-1796291833732-mo04tv",
-      "experiment-user-1796291857274-1h34lw",
-      "experiment-user-1796291879899-9k8w0q",
-      "experiment-user-1796291901146-ikg150",
-      "experiment-user-1796291941296-c2vm3s",
-      "experiment-user-1796291960372-2bi6as",
-      "experiment-user-1796291970424-icfeht",
-      "experiment-user-1796291986631-0g0p3t"
-    ],
-    "startedAt": 1796291738665,
-    "expiresAt": 1796378138665
-  },
-  "experiment-1796292018992-g9vy6": {
-    "consecutiveSpamCount": 3,
-    "customerMessageCount": 16,
-    "isPaused": true,
-    "pauseReason": "CONSECUTIVE_SPAM_LIMIT",
-    "pausedAt": "2026-12-03T10:05:47.158Z",
-    "processedCustomerMessageIds": [
-      "experiment-user-1796292022792-mvglib",
-      "experiment-user-1796292031537-uonxq5",
-      "experiment-user-1796292045585-owq2db",
-      "experiment-user-1796292056126-luujek",
-      "experiment-user-1796292076874-m1q94n",
-      "experiment-user-1796292100535-o10slf",
-      "experiment-user-1796292134380-4h3xrf",
-      "experiment-user-1796292182843-jupojc",
-      "experiment-user-1796292240912-89pjaj",
-      "experiment-user-1796292259512-mkp56l",
-      "experiment-user-1796292277496-fy1dj2",
-      "experiment-user-1796292286491-9nhsoo",
-      "experiment-user-1796292297353-hfeoe2",
-      "experiment-user-1796292336699-j7cdfk",
-      "experiment-user-1796292340210-6hkelm",
-      "experiment-user-1796292345043-sq6npl",
-      "experiment-user-1796292350220-66alfn",
-      "experiment-user-1796292354516-l383gk",
-      "experiment-user-1796292356486-m6oac4"
-    ],
-    "startedAt": 1796292022798,
-    "expiresAt": 1796378422798
+    "startedAt": 1796444837373,
+    "expiresAt": 1796531237373
   }
 }

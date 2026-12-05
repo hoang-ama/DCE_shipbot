@@ -69,7 +69,6 @@ export function wasRecentlySentByBot(userIds: string | string[], text: string, m
     for (const uid of candidates) {
       const key = `${uid}::${messageId}`;
       if (recentBotOutboundMessageIds.has(key)) {
-        recentBotOutboundMessageIds.delete(key);
         return true;
       }
     }

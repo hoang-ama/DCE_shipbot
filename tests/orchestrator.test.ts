@@ -53,7 +53,13 @@ test('24h fixed chat session & Zalo ID alias handover', async () => {
   assert.ok(session.sessionId?.startsWith('CHAT-'));
 
   // Human replies from OA app using OA recipient ID -> stops AI for both linked IDs
-  await handleOAIntervention('oa_send_text', { id: uidOa }, undefined, { text: 'Chào anh, em tư vấn trực tiếp nhé' });
+  await handleOAIntervention({
+    eventName: 'oa_send_text',
+    adminId: 'staff-101',
+    recipient: { id: uidOa },
+    message: { msg_id: 'staff-message-101', text: 'Chào anh, em tư vấn trực tiếp nhé' },
+    timestamp: Date.now(),
+  });
   assert.equal(zaloUserSessions.get(uidApp)?.humanTakeover, true);
   assert.equal(inMemoryCustomers.get(uidApp)?.human_takeover, true);
   assert.equal(ensureActiveChatSession(uidOa).session.humanTakeover, true);
@@ -66,6 +72,7 @@ test('24h fixed chat session & Zalo ID alias handover', async () => {
   assert.equal(rotated.isNewSession, true);
   assert.notEqual(rotated.session.sessionId, session.sessionId);
   assert.equal(rotated.session.humanTakeover, false);
+  assert.ok(inMemoryCustomers.get(uidApp)?.human_pause_until, '24h rotation must not erase the pause deadline');
 });
 
 test('Dispatch +30% margin & DCE -> CSDT waterfall fallback + multi-order disambiguation', async () => {

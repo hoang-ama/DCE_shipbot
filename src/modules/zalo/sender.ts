@@ -1,13 +1,18 @@
 import { liveZalo } from "../../config/env";
 import { tokenState } from './state';
 import { logZaloEvent } from './events';
-import { markBotSentMessage, markBotSentMessageId } from './outbound-tracking';
+import { getLinkedZaloIds, markBotSentMessage, markBotSentMessageId } from './outbound-tracking';
 import { refreshZaloAccessToken } from './token-manager';
 import { hasTestSendUnlock } from './test-send-unlock';
+import { getHumanPauseUntil } from '../handover/pause';
+
+export type ZaloSendPurpose = 'AI_REPLY' | 'AI_FOLLOW_UP' | 'AI_PAUSE_NOTICE' | 'TEST_CONTROL' | 'MANUAL_CRM' | 'BUSINESS_NOTIFICATION';
+const pauseGuardedPurposes = new Set<ZaloSendPurpose>(['AI_REPLY', 'AI_FOLLOW_UP', 'AI_PAUSE_NOTICE']);
 
 export async function sendZaloOAReplyWithMeta(
   userId: string,
-  replyText: string
+  replyText: string,
+  purpose: ZaloSendPurpose = 'BUSINESS_NOTIFICATION'
 ): Promise<{ success: boolean; messageId?: string }> {
   const testUnlocked = hasTestSendUnlock(userId);
   if (!liveZalo && !testUnlocked) { console.info(`[Zalo DRY RUN] outbound skipped user=${userId}; live_send_disabled=true`); return { success: false }; }
@@ -21,7 +26,10 @@ export async function sendZaloOAReplyWithMeta(
   }
 
   async function callZaloApi(authToken: string) {
-    markBotSentMessage(userId, replyText);
+    if (pauseGuardedPurposes.has(purpose)) {
+      const pauseUntil = await getHumanPauseUntil(getLinkedZaloIds(userId));
+      if (pauseUntil && pauseUntil > Date.now()) throw new Error('ZALO_OA_SEND_BLOCKED_HUMAN_PAUSE');
+    }
     return await fetch('https://openapi.zalo.me/v3.0/oa/message/cs', {
       method: 'POST',
       headers: {
@@ -52,6 +60,7 @@ export async function sendZaloOAReplyWithMeta(
     }
 
     if (data?.error === 0) {
+      markBotSentMessage(userId, replyText);
       const messageId = data?.data?.message_id ? String(data.data.message_id) : undefined;
       markBotSentMessageId(userId, messageId);
       logZaloEvent('outgoing_reply', `Đã gửi trả lời tới user ${userId}`, {
@@ -64,13 +73,17 @@ export async function sendZaloOAReplyWithMeta(
       return { success: false };
     }
   } catch (err: any) {
+    if (err?.message === 'ZALO_OA_SEND_BLOCKED_HUMAN_PAUSE') {
+      console.info(`[HUMAN_PAUSE_SKIP] stage=BEFORE_SEND customer=${userId} purpose=${purpose}`);
+      return { success: false };
+    }
     logZaloEvent('error', `Ngoại lệ khi gửi tin Zalo: ${err?.message}`);
     console.error('[Zalo OA] Error sending message:', err);
     return { success: false };
   }
 }
 
-export async function sendZaloOAReply(userId: string, replyText: string): Promise<boolean> {
-  const result = await sendZaloOAReplyWithMeta(userId, replyText);
+export async function sendZaloOAReply(userId: string, replyText: string, purpose: ZaloSendPurpose = 'BUSINESS_NOTIFICATION'): Promise<boolean> {
+  const result = await sendZaloOAReplyWithMeta(userId, replyText, purpose);
   return result.success;
 }

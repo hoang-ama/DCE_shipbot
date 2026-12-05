@@ -8,6 +8,7 @@ import { recordCrmInteraction } from './service';
 import { logZaloEvent } from '../zalo/events';
 import { getLinkedZaloIds } from '../zalo/outbound-tracking';
 import { clearHumanPause, HUMAN_PAUSE_MS, setHumanPauseUntil } from '../handover/pause';
+import { invalidateConversationGeneration } from '../handover/generation';
 
 export const router = Router();
 
@@ -199,7 +200,10 @@ router.post('/api/crm/customers/:userId/send', async (req: Request, res: Respons
     return res.status(400).json({ error: 'Nội dung tin nhắn không được để trống' });
   }
 
-  const success = await sendZaloOAReply(userId, text.trim());
+  const linkedIds = getLinkedZaloIds(userId);
+  invalidateConversationGeneration(linkedIds);
+  const pauseUntil = await setHumanPauseUntil(linkedIds, Date.now() + HUMAN_PAUSE_MS);
+  const success = await sendZaloOAReply(userId, text.trim(), 'MANUAL_CRM');
 
   if (success) {
     const { session } = ensureActiveChatSession(userId, {
@@ -214,7 +218,6 @@ router.post('/api/crm/customers/:userId/send', async (req: Request, res: Respons
     session.history.push({ role: 'model', content: text.trim() });
     saveSessionsCache();
 
-    const linkedIds = getLinkedZaloIds(userId);
     for (const id of linkedIds) {
       const cust = inMemoryCustomers.get(id);
       if (cust) {
@@ -237,9 +240,6 @@ router.post('/api/crm/customers/:userId/send', async (req: Request, res: Respons
       agentName || 'Tư vấn viên (Web)',
       session.sessionId
     );
-    const pauseUntil = Date.now() + HUMAN_PAUSE_MS;
-    await setHumanPauseUntil(linkedIds, pauseUntil);
-
     return res.json({ success: true, humanTakeover: true, humanPauseUntil: new Date(pauseUntil).toISOString(), sessionId: session.sessionId, message: 'Đã gửi tin nhắn và tạm dừng AI 30 phút kể từ hoạt động gần nhất!' });
   } else {
     return res.status(500).json({ success: false, error: 'Không thể gửi tin nhắn qua Zalo OA. Kiểm tra Access Token!' });
@@ -259,6 +259,7 @@ router.post('/api/crm/customers/:userId/ai-toggle', async (req: Request, res: Re
   const linkedIds = getLinkedZaloIds(userId);
   if (paused) {
     const pauseUntil = Date.now() + HUMAN_PAUSE_MS;
+    invalidateConversationGeneration(linkedIds);
     await setHumanPauseUntil(linkedIds, pauseUntil);
   } else {
     await clearHumanPause(linkedIds);

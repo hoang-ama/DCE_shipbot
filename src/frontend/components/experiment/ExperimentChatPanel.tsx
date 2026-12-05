@@ -13,19 +13,7 @@ import {
 import type { AITraceStep, ChatMessage } from '../../../shared/types';
 import { copyTraceText, formatTraceTurn, MAX_COPIED_TURNS, type TraceTurn } from '../../trace-copy';
 
-export type ExperimentMode = 'main_test' | 'default' | 'passenger' | 'cargo' | 'tour';
-
-const MODE_LABELS: Record<ExperimentMode, string> = {
-  main_test: 'Chat chính thử nghiệm · Luồng Zalo Express',
-  default: '2 · Thử nghiệm mặc định / Multi-service',
-  passenger: '3 · Chuyển người',
-  cargo: '4 · Chuyển hàng',
-  tour: '5 · Tour',
-};
-
 const NODE_LABELS: Record<string, string> = {
-  passenger_agent: 'Điều phối chatbot chuyển người',
-  cargo_agent: 'Điều phối chatbot chuyển hàng',
   rule_flow_selection: 'Rule xác định Ride hay Rental',
   rule_service_selection: 'Rule xác định Express hay xe tải',
   rule_greeting_short: 'Rule xử lý lời chào/câu ngắn',
@@ -36,10 +24,7 @@ const NODE_LABELS: Record<string, string> = {
   rule_validate_fields: 'Rule kiểm tra và chuẩn hóa trường dữ liệu',
   gemini_fallback_trigger: 'Kích hoạt Gemini khi Qwen chưa trích xuất được dữ liệu mới',
   gemini_extract: 'Gemini đọc lại hội thoại để trích xuất dữ liệu',
-  passenger_booking_draft: 'Cập nhật hồ sơ chuyển người thử nghiệm',
   booking_validation: 'Kiểm tra booking',
-  partner_match_function: 'Gọi hàm ghép đối tác',
-  ops_handover: 'Chuyển điều phối viên',
   collect_booking_details: 'Thu thập thông tin booking',
   web_request: 'Gửi yêu cầu tới backend',
   express_agent: 'Express Agent mới',
@@ -93,14 +78,11 @@ const TRACE_REASONS: Record<string, string> = {
 interface ExperimentChatPanelProps {
   messages: ChatMessage[];
   isLoading: boolean;
-  mode: ExperimentMode;
   onSendMessage: (text: string) => void;
   onReset: () => void;
-  isOpsActive: boolean;
-  onOpenOps: () => void;
 }
 
-function makeTraceTurns(messages: ChatMessage[], mode: ExperimentMode): TraceTurn[] {
+function makeTraceTurns(messages: ChatMessage[]): TraceTurn[] {
   const traceMessages = messages.filter((message) => message.aiTrace);
   return traceMessages.map((reply, index) => {
     const customerMessage = reply.replyToId
@@ -109,9 +91,7 @@ function makeTraceTurns(messages: ChatMessage[], mode: ExperimentMode): TraceTur
     const user: ChatMessage = customerMessage || {
       id: 'trace-event-' + reply.id,
       sender: 'system',
-      text: mode === 'passenger'
-        ? 'Tác vụ nền: kiểm tra booking hoặc ghép đối tác.'
-        : 'Tác vụ chatbot không gắn với một tin nhắn khách cụ thể.',
+      text: 'Tác vụ chatbot không gắn với một tin nhắn khách cụ thể.',
       timestamp: reply.timestamp,
     };
     return { index: index + 1, user, reply };
@@ -126,11 +106,8 @@ async function writeTrace(text: string, container: HTMLDialogElement | null): Pr
 export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
   messages,
   isLoading,
-  mode,
   onSendMessage,
   onReset,
-  isOpsActive,
-  onOpenOps,
 }) => {
   const [inputText, setInputText] = useState('');
   const [isTraceOpen, setIsTraceOpen] = useState(false);
@@ -139,8 +116,8 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const traceDialogRef = useRef<HTMLDialogElement>(null);
   const traceButtonRef = useRef<HTMLButtonElement>(null);
-  const selectedMode = MODE_LABELS[mode];
-  const traceTurns = makeTraceTurns(messages, mode);
+  const title = 'Chat chính thử nghiệm · Luồng Zalo Express';
+  const traceTurns = makeTraceTurns(messages);
   const copiedTurns = traceTurns.slice(-MAX_COPIED_TURNS);
 
   useEffect(() => {
@@ -189,7 +166,7 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
             <FlaskConical className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-bold">{selectedMode}</h2>
+            <h2 className="truncate text-sm font-bold">{title}</h2>
             <p className="truncate text-xs text-violet-200">Phiên thử nghiệm độc lập · Không gửi tin Zalo thật</p>
           </div>
         </div>
@@ -201,11 +178,7 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
       </header>
 
       <div className="border-b border-slate-200 bg-white px-4 py-2">
-        <p className="text-[11px] text-slate-500">{mode === 'main_test' ? 'Cùng pipeline Express của chat Zalo thật · channel=zalo · hội thoại và dữ liệu được cô lập, không gửi tin ra OA.' : mode === 'default' ? 'Pipeline đa dịch vụ hiện tại · channel=web.' : mode === 'passenger' ? 'Pipeline chuyển người riêng · booking/ghép đối tác đang ở chế độ thử nghiệm.' : mode === 'cargo' ? 'Pipeline chuyển hàng riêng · dữ liệu hội thoại tách khỏi các vùng khác.' : 'Pipeline Tour · Gemini chính, Qwen dự phòng.'}</p>
-        {isOpsActive && <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          <span>Ops đã tiếp quản. Bot tạm dừng trả lời; tin nhắn tiếp theo của khách sẽ chuyển vào khung Ops.</span>
-          <button type="button" onClick={onOpenOps} className="shrink-0 rounded-lg bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800">Mở khung Ops</button>
-        </div>}
+        <p className="text-[11px] text-slate-500">Cùng Express Agent với chat Zalo thật · Hội thoại và dữ liệu được cô lập, không gửi tin ra OA.</p>
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto bg-slate-50/70 p-4" aria-live="polite">
@@ -224,7 +197,7 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
             </div>
           );
         })}
-        {isLoading && !isOpsActive && <div className="flex items-center gap-2 pl-10 text-xs text-slate-500"><span className="h-2 w-2 animate-pulse rounded-full bg-violet-500" />Bot đang soạn tin nhắn…</div>}
+        {isLoading && <div className="flex items-center gap-2 pl-10 text-xs text-slate-500"><span className="h-2 w-2 animate-pulse rounded-full bg-violet-500" />Bot đang soạn tin nhắn…</div>}
         <div ref={messagesEndRef} />
       </div>
 
@@ -233,11 +206,11 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
           <input
             value={inputText}
             onChange={(event) => setInputText(event.target.value)}
-            placeholder={isOpsActive ? 'Nhập tin nhắn tiếp theo của khách…' : 'Nhập tin nhắn để thử nghiệm…'}
+            placeholder="Nhập tin nhắn để thử nghiệm…"
             aria-label="Tin nhắn thử nghiệm"
             className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800 outline-hidden transition-all placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:ring-2 focus:ring-violet-100"
           />
-          <button type="submit" disabled={isLoading || !inputText.trim()} className="rounded-xl bg-violet-700 p-3 text-white shadow-sm transition-colors hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50" title={isOpsActive ? 'Chuyển tin khách tới Ops' : 'Gửi tin nhắn'}>
+          <button type="submit" disabled={isLoading || !inputText.trim()} className="rounded-xl bg-violet-700 p-3 text-white shadow-sm transition-colors hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50" title="Gửi tin nhắn">
             <Send className="h-5 w-5" />
           </button>
         </div>
@@ -259,7 +232,7 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
       >
         <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
           <div>
-            <h2 id="experiment-ai-trace-title" className="flex items-center gap-2 text-lg font-bold"><Workflow className="h-5 w-5 text-violet-700" /> Luồng xử lý AI · {selectedMode}</h2>
+            <h2 id="experiment-ai-trace-title" className="flex items-center gap-2 text-lg font-bold"><Workflow className="h-5 w-5 text-violet-700" /> Luồng xử lý AI · {title}</h2>
             <p className="mt-1 text-xs text-slate-500">{traceTurns.length} log nền · Hiển thị {copiedTurns.length} luồng gần nhất để sao chép</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">

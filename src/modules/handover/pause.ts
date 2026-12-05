@@ -33,30 +33,45 @@ export async function getHumanPauseUntil(userIds: string[]): Promise<number | un
   return latest || undefined;
 }
 
-export async function setHumanPauseUntil(userIds: string[], pauseUntil: number): Promise<void> {
+export async function setHumanPauseUntil(userIds: string[], pauseUntil: number): Promise<number> {
   const ids = Array.from(new Set(userIds.map((id) => String(id || '').trim()).filter(Boolean)));
-  const iso = new Date(pauseUntil).toISOString();
+  let effectiveUntil = pauseUntil;
   for (const id of ids) {
-    const customer = inMemoryCustomers.get(id);
-    if (customer) {
-      customer.human_pause_until = iso;
-      customer.human_takeover = true;
-    }
+    const current = toMillis(inMemoryCustomers.get(id)?.human_pause_until);
+    if (Number.isFinite(current)) effectiveUntil = Math.max(effectiveUntil, current);
   }
-
   if (databaseState.dbPool && ids.length) {
     try {
       await databaseState.dbPool.query(
-        `UPDATE crm_customers
-         SET human_pause_until = to_timestamp($1::double precision / 1000.0),
-             human_takeover = TRUE
-         WHERE user_id = ANY($2::text[])`,
+        `INSERT INTO crm_customers (user_id, human_takeover, human_pause_until, first_interaction, last_interaction)
+         SELECT id, TRUE, to_timestamp($1::double precision / 1000.0), NOW(), NOW() FROM unnest($2::text[]) AS id
+         ON CONFLICT (user_id) DO UPDATE SET
+           human_pause_until = GREATEST(COALESCE(crm_customers.human_pause_until, EXCLUDED.human_pause_until), EXCLUDED.human_pause_until),
+           human_takeover = TRUE`,
         [pauseUntil, ids]
       );
+      const result = await databaseState.dbPool.query(
+        `SELECT EXTRACT(EPOCH FROM MAX(human_pause_until)) * 1000 AS pause_until_ms FROM crm_customers WHERE user_id = ANY($1::text[])`,
+        [ids]
+      );
+      const stored = Number(result.rows?.[0]?.pause_until_ms);
+      if (Number.isFinite(stored)) effectiveUntil = Math.max(effectiveUntil, stored);
     } catch (error: any) {
       console.error('[Human Pause] Could not persist pause deadline:', error?.message);
     }
   }
+  const iso = new Date(effectiveUntil).toISOString();
+  for (const id of ids) {
+    const customer = inMemoryCustomers.get(id) || {
+      user_id: id, name: 'Khách hàng Zalo', phone: '', address: '', avatar: '', order_count: 0,
+      first_interaction: new Date().toISOString(), last_interaction: new Date().toISOString(), last_message: '', shipping_info: {},
+    };
+    const current = toMillis(customer.human_pause_until);
+    customer.human_pause_until = new Date(Math.max(effectiveUntil, Number.isFinite(current) ? current : 0)).toISOString();
+    customer.human_takeover = true;
+    inMemoryCustomers.set(id, customer);
+  }
+  return effectiveUntil;
 }
 
 export async function clearHumanPause(userIds: string[]): Promise<void> {

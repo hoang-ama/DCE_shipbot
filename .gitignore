@@ -13,3 +13,7 @@ REF. DOC/
 
 *.sql
 !src/database/migrations/*.sql
+
+# Local editor and Express playground session artifacts
+*.swp
+.express_agent_sessions.json

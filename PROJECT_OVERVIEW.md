@@ -6,7 +6,7 @@
 - **Mục tiêu**: Tự động hóa toàn diện quy trình tiếp nhận nhu cầu vận chuyển, chuẩn hóa địa chỉ đến cấp Phường/Xã trên toàn quốc, định giá minh bạch (**+30% Margin** từ bảng giá chuẩn hoặc báo giá đối tác 2 cấp `DCE Ops -> CSĐT`), đồng bộ dữ liệu tập trung trên PostgreSQL (`shipbot-db`), thu thập thông tin chốt đơn / thanh toán VietQR và hoàn tất điều phối tài xế.
 - **Kênh tiếp nhận & vận hành**:
   1. **Zalo Official Account (OA)**: Mặc định vào thẳng luồng chuyển phát hàng (**`express`**), áp dụng **phiên chat cố định 24h (`CHAT-DDMM-XXXX`)**, **Zalo ID Alias Handover**, và giao tiếp trực tiếp 3 bên (**Khách hàng $\leftrightarrow$ AI CSKH $\leftrightarrow$ DCE Ops Cấp 1 / CSĐT Cấp 2**).
-  2. **Web App ShipBot (`/` & `/playground.html`)**: Giao diện chat đa dịch vụ (`GROUP_MENU`), Phiếu Vận Đơn thời gian thực (`WaybillCard`), **CRM Khách Zalo** (lọc phiên 24h), **Điều phối Live** (`DispatchMonitorModal`), **Simulator 3 Kênh** và cổng mobile `/quote/:code`, `/pay/:code`.
+  2. **Web App ShipBot (`/` & `/playground.html`)**: Khung chat Zalo thật và khung Chat chính thử nghiệm dùng Express Agent, Phiếu Vận Đơn thời gian thực (`WaybillCard`), **CRM Khách Zalo** (lọc phiên 24h), **Điều phối Live** (`DispatchMonitorModal`), **Simulator 3 Kênh** và cổng mobile `/quote/:code`, `/pay/:code`.
   3. **Tổng đài Asterisk VoIP (`/api/asterisk/incoming-call`)**: Nhận cuộc gọi Hotline, phát IVR hẹn nhắn qua Zalo và kích hoạt tin chào vào đúng phiên 24h của khách.
 
 ---
@@ -16,7 +16,7 @@
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────┐
 │ 1. TIẾP NHẬN (intakeAgent & router.ts)                                         │
-│    • Web Chat: Cho phép chọn nhóm (Chuyển người / Chuyển hàng / Du lịch)       │
+│    • Web UI: Chat Zalo thật và Chat chính thử nghiệm Express Agent              │
 │    • Zalo OA:  Mặc định vào thẳng Chuyển phát hàng (express), bỏ GROUP_MENU    │
 │    • Thu 4 trường lõi: Điểm lấy, Điểm giao, Hàng hóa, Thời gian giao nhận      │
 │    • Chống ghi đè: Lọc câu giục/hỏi giá; giữ phiên 24h cố định (CHAT-DDMM-XXXX)│
@@ -76,12 +76,12 @@ Logic bóc tách và bảo vệ dữ liệu tập trung tại [`src/chatbot/extr
 ## 4. KIẾN TRÚC TÁCH LAYER TOÀN HỆ THỐNG
 
 ```text
-server.ts (HTTP Entrypoint, /api/chat, /api/zalo/webhook, /api/dispatch, Static dist/)
+server.ts (HTTP Entrypoint, /api/express-agent/playground, /api/zalo/webhook, /api/dispatch, Static dist/)
 │
 ├── src/config/ & src/shared/
 │   ├── env.ts, runtime.ts         # Cấu hình cổng 2700, HOST=0.0.0.0, ADMIN_PASSCODE
 │   ├── access-guard.ts            # Bảo vệ endpoint nhạy cảm (khi ADMIN_PASSCODE != "")
-│   └── service-menu.ts            # GROUP_MENU (chỉ bật cho kênh Web)
+│   └── service-menu.ts            # Menu nhóm dịch vụ dùng chung trong router nghiệp vụ
 │
 ├── src/chatbot/agents/ (AI Multi-Agent Layer - dùng chung Web/Zalo & Simulator)
 │   ├── intakeAgent.ts             # Form 4 trường, dịch làm rõ, SĐT, bên trả, thời điểm TT
@@ -117,9 +117,10 @@ Schema được quản lý tập trung tại [`src/database/migrations/001_expre
 
 ---
 
-## 6. CƠ CHẾ PHỐI HỢP NGƯỜI THẬT (HUMAN-IN-THE-LOOP 24H)
+## 6. CƠ CHẾ HUMAN HANDOVER (PAUSE 30 PHÚT)
 
-1. **Dừng AI tự động trong 24h khi Ops tham gia**: Bất kỳ khi nào nhân viên gửi tin từ app Zalo OA (`oa_send_*`, ngoại trừ echo tin bot vừa gửi) hoặc qua giao diện Web CRM, hệ thống bật `humanTakeover = true` trên toàn bộ các ID Zalo liên kết (`user_id_by_app`, `sender.id`, `recipient.id`) cho trọn phiên 24h hiện tại.
-2. **Bật lại AI thủ công**: Nhắn `#bot` hoặc `#ai` trong cuộc chat OA, hoặc bấm nút **"Đang dừng AI (Bật lại AI)"** trong `CrmModal` trên Web UI.
-3. **Tự reset sang phiên mới sau 24h**: Quá mốc 24h cố định tính từ lúc mở phiên (`CHAT_SESSION_TTL_MS = 24h`), tin nhắn tiếp theo của khách tự động mở một `sessionId` mới (`CHAT-DDMM-XXXX`) và trả quyền tiếp nhận lại cho AI.
-4. **Điều phối Live & Simulator**: Nhân viên có thể mở **Điều phối Live** trên Web UI để theo dõi 15 trạng thái từng đơn hoặc gửi thao tác trực tiếp dưới vai trò `DCE`, `CSĐT` hoặc `CUSTOMER`.
+1. `classifyZaloEvent()` phân biệt `CUSTOMER`, `OA_ADMIN`, `OA_API_OR_UNKNOWN`, `STATUS_EVENT` và `UNKNOWN`. Chỉ `oa_send_*` có `sender.admin_id` hợp lệ mới là ứng viên tin nhân viên. Direct webhook kiểm tra `X-ZEvent-Signature`; relay phải qua Bearer secret.
+2. Tin nhân viên tạo deadline `human_pause_until` 30 phút cho các alias của đúng khách hàng. Hoạt động mới của khách hoặc nhân viên gia hạn từ thời điểm mới nhất. Deadline được lưu PostgreSQL và không bị xóa khi phiên 24h xoay vòng; CRM send kích hoạt pause trực tiếp.
+3. Khi pause, khách vẫn được ghi nhận trong CRM nhưng không làm tăng AI message count, không cập nhật shippingInfo qua AI, không gọi LLM và không nhận phản hồi AI. Pause do spam/giới hạn phiên vẫn độc lập.
+4. Controller kiểm tra pause trước AI và trước gửi. Generation hủy kết quả AI đang chạy sau handover. Sender chặn `AI_REPLY`, `AI_FOLLOW_UP`, `AI_PAUSE_NOTICE`; Test Unlock không xóa pause. `TEST_CONTROL`, `MANUAL_CRM` và `BUSINESS_NOTIFICATION` được phân loại riêng.
+5. Production Relay Mode chỉ chuyển tiếp nguyên payload đã xác thực; Test Bot xử lý và sở hữu trạng thái pause. Không giả định database dùng chung giữa hai ứng dụng.

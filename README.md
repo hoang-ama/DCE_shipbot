@@ -16,14 +16,14 @@ Hệ thống AI Agent CSKH và **Master Multi-Agent Logistics Orchestrator** cho
 
 ### 1. Tiếp Nhận Đa Kênh & Tách Biệt Kênh Zalo vs Web
 - **Zalo OA vào thẳng Chuyển phát hàng (`express`)**: Khách nhắn qua Zalo OA đi thẳng vào luồng thu thập 4 thông tin cốt lõi (*Địa chỉ lấy hàng, Địa chỉ giao hàng, Thông tin hàng, Thời gian giao nhận*), **không hiển thị `GROUP_MENU`**.
-- **Web Chat (`/api/chat`) đa dịch vụ**: Giữ menu phân nhóm dịch vụ (`Chuyển người: Đặt xe / Thuê xe`, `Chuyển hàng: Chuyển phát nhanh / Thuê xe tải`, `Du lịch: Tour / Khách sạn`).
+- **Giao diện chat chính**: Có khung chat Zalo thật và khung Chat chính thử nghiệm dùng Express Agent; hội thoại thử nghiệm được cô lập và không gửi tin ra OA. Các luồng nghiệp vụ Chuyển người, Chuyển hàng và Du lịch vẫn được giữ trong backend.
 - **Tổng đài Asterisk VoIP $\rightarrow$ Zalo OA ([ASTERISK_INTEGRATION.md](ASTERISK_INTEGRATION.md))**: Tiếp nhận webhook `CallerID` tại `/api/asterisk/incoming-call`, khởi tạo lời chào Zalo OA/ZNS đồng bộ với phiên chat 24h và tôn trọng trạng thái handover.
 - **Dịch ngược địa chính & Chống ghi đè thông tin**: Chuẩn hóa địa danh/link Google Maps tới cấp Phường/Xã theo [`src/shared/data/vnAdministrative.ts`](src/shared/data/vnAdministrative.ts); lọc các câu cảm thán, giục nhanh, hỏi đáp trong [`src/chatbot/extraction/express.ts`](src/chatbot/extraction/express.ts) để không ghi đè nhầm địa chỉ/thời gian.
 
 ### 2. Phiên Chat Cố Định 24 Giờ & Handover Chính Xác
 - Mỗi khách hàng được cấp một **Mã phiên cố định 24h (`CHAT-DDMM-XXXX`)** tính từ tin nhắn mở đầu phiên ([`src/modules/conversation/service.ts`](src/modules/conversation/service.ts)).
 - **Đồng bộ Zalo ID Alias**: Tự động liên kết hai chiều `user_id_by_app <-> sender.id / recipient.id` ([`src/modules/zalo/outbound-tracking.ts`](src/modules/zalo/outbound-tracking.ts)).
-- **Human Handover 24h**: Khi nhân viên Ops nhắn trên app Zalo OA (`oa_send_*`) hoặc qua CRM Web, AI **dừng hoàn toàn suốt phiên 24h** (chỉ mở lại khi sang phiên mới sau 24h hoặc nhân viên nhắn `#bot` / `#ai` hoặc bấm nút trên CRM).
+- **Human Handover 30 phút**: Tin nhắn OA đã xác thực có `sender.admin_id`, tin CRM gửi tay hoặc tin khách trong thời gian tiếp quản đặt/gia hạn deadline `human_pause_until` thêm 30 phút. Human Pause độc lập phiên chat cố định 24h; chỉ nút bật lại AI trên CRM xóa pause sớm.
 
 ### 3. Điều Phối Báo Giá 2 Cấp (`DCE Ops` $\rightarrow$ `CSĐT`) & Tự Động `+30% Margin`
 - **Tuyến có trong Bảng giá chuẩn (`standard_price_routes`)**: Tự động tính trọng lượng quy đổi thể tích, phụ phí và báo giá `+30% Margin` ngay lập tức ([`src/modules/pricing/engine.ts`](src/modules/pricing/engine.ts)).
@@ -89,7 +89,7 @@ DCE_shipbot/
 ├── DELIVERY_TRACKER_GSHEET.csv        # Bảng dữ liệu tracker đồng bộ với Google Sheets
 ├── Dockerfile & docker-compose.yml    # Đóng gói & vận hành Docker trên VPS
 ├── .github/workflows/deploy.yml       # CI/CD: lint -> Docker build/push -> VPS deploy
-├── server.ts                          # Express entrypoint (/api/chat, /api/zalo/webhook, /api/dispatch)
+├── server.ts                          # Express entrypoint (/api/zalo/webhook, /api/express-agent/playground, /api/dispatch)
 ├── index.html | playground.html | dichung.html
 ├── tests/                             # Bộ test offline (npm test -> 49/49 pass)
 │   ├── chatbot.test.ts
@@ -170,7 +170,7 @@ npm start
 | Nhóm | Endpoint | Quyền | Chức năng |
 | :--- | :--- | :---: | :--- |
 | **System / Auth** | `GET /api/health`, `GET /api/auth/status`, `POST /api/auth/verify` | Public | Kiểm tra tình trạng server & xác thực `ADMIN_PASSCODE` |
-| **Chat & Webhook** | `POST /api/chat`, `POST /api/zalo/webhook`, `POST /api/asterisk/incoming-call`, `POST /api/payment/vietqr-webhook` | Public | Pipeline chat Web, Webhook Zalo OA, Asterisk VoIP & SePay/Casso |
+| **Chat & Webhook** | `POST /api/zalo/webhook`, `POST /api/express-agent/playground`, `POST /api/asterisk/incoming-call`, `POST /api/payment/vietqr-webhook` | Public | Chat thử nghiệm Express Agent, Webhook Zalo OA, Asterisk VoIP & SePay/Casso |
 | **Portals 1-Click** | `GET /quote/:trackingCode`, `POST /api/orders/:trackingCode/quote`, `GET /pay/:trackingCode`, `POST /api/orders/:trackingCode/payment` | Public | Form nhập giá đối tác (+30%) & cổng thanh toán VietQR/COD |
 | **Simulator** | `POST /api/chatbot/*` (`/customer`, `/staff`, `/customer-quote-response`, `/extract-*`, `/translate`, `/transcribe`) | Public | Các endpoint phục vụ giao diện Simulator 3 kênh (`/playground.html`) |
 | **Dispatch Orchestrator** | `GET /api/dispatch/orders`, `POST /api/dispatch/orders/:trackingCode/action` | Protected | Theo dõi 15 trạng thái & kích hoạt xử lý đơn qua Orchestrator |
@@ -189,3 +189,10 @@ npm start
 - 🗺️ **[ROADMAP_AUTOMATION.md](ROADMAP_AUTOMATION.md)**: Sơ đồ luồng End-to-End 2 cấp (`DCE -> CSĐT`) & Lộ trình triển khai các pha tiếp theo.
 - 📞 **[ASTERISK_INTEGRATION.md](ASTERISK_INTEGRATION.md)**: Hướng dẫn cấu hình Dialplan Asterisk VoIP $\rightarrow$ Zalo OA (theo phiên 24h) & ZNS Template.
 - 📊 **[DELIVERY_GUIDE_AND_TRACKER.md](DELIVERY_GUIDE_AND_TRACKER.md)**: Bản tóm tắt vận hành cho Biz Owner & Master Tracker tiến độ (đồng bộ với Google Sheet).
+
+## Human Handover
+
+- AI được pause theo từng khách trong 30 phút kể từ hoạt động gần nhất của Ops hoặc khách. Deadline `crm_customers.human_pause_until` độc lập với phiên chat cố định 24 giờ.
+- Chỉ sự kiện `oa_send_*` có `sender.admin_id` hợp lệ mới bắt đầu handover. Direct webhook xác thực `X-ZEvent-Signature`; Relay Mode chuyển nguyên payload và Test Bot chỉ nhận sau khi kiểm tra Bearer secret.
+- Trong pause, tin khách được lưu CRM nhưng không tăng AI message count, cập nhật shippingInfo, gọi LLM hay gửi phản hồi AI. Spam pause, giới hạn phiên, OA Live và Test Unlock vẫn tách biệt.
+- Gửi thủ công qua CRM tạo pause trực tiếp; thông báo nghiệp vụ và tin CRM được gửi theo purpose riêng. Không triển khai hoặc restart Production tự động.

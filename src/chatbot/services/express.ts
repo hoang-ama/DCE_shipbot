@@ -99,6 +99,12 @@ Không thay đổi báo giá, không tạo link thanh toán, không khẳng đ�
 Đánh giá spam theo ngữ nghĩa ngay trong lần gọi này, dựa trên tin nhắn hiện tại và lịch sử: nhận diện hành vi gây nhiễu/lặp vô nghĩa/kéo dài không phục vụ nhu cầu. Không dùng danh sách từ khóa. Không coi việc hỏi chính sách, hỏi lại, thiếu/sai thông tin, sửa dữ liệu hay đổi nhu cầu là spam nếu còn có căn cứ trao đổi bình thường. Khi không chắc, isSpam=false. Trả thêm spamDetection={isSpam:boolean,reason:string ngắn}; không tiết lộ bộ đếm hay giới hạn.
 Chỉ trả duy nhất JSON theo schema được cung cấp, gồm intent, reply và spamDetection.
 `;
+const CONFIRMED_ORDER_SYSTEM=`${SYSTEM}
+
+## Khách đang hỏi tiếp sau khi đơn đã được xác nhận
+Đọc tin nhắn mới nhất cùng thông tin đơn hiện có để trả lời đúng câu hỏi hoặc yêu cầu mới của khách. Không yêu cầu khách xác nhận lại đơn, không lặp lại thông tin đơn nếu khách không hỏi, không tự báo lại giá và không thay đổi trạng thái đơn.
+Chỉ trả lời điều có căn cứ trong dữ liệu đơn hoặc nghiệp vụ đã được cung cấp. Nếu không đủ căn cứ để kết luận, đặt intent="support" và nói rõ khách có thể gọi nhân viên Đi Chung số 0934691766. Không để Rule Base, Qwen hay câu trả lời cố định khác thay bạn xử lý lượt này.
+`;
 const fieldKeys=['pickup','destination','cargo','weight','dimensions','deliveryTime','senderName','senderPhone','receiverName','receiverPhone','notes'];
 const expressQwenFields=fieldKeys.map((key)=>({key,label:({pickup:'Địa chỉ lấy hàng',destination:'Địa chỉ giao hàng',cargo:'Tên hàng',weight:'Cân nặng',dimensions:'Kích thước',deliveryTime:'Thời gian giao',senderName:'Tên người gửi',senderPhone:'Số điện thoại người gửi',receiverName:'Tên người nhận',receiverPhone:'Số điện thoại người nhận',notes:'Ghi chú'} as Record<string,string>)[key]}));
 const expressStateFieldHints:Record<string,string[]>={sender_address:['pickup'],receiver_address:['destination'],cargo_info:['cargo','weight','dimensions'],delivery_time:['deliveryTime'],sender_name:['senderName'],sender_phone:['senderPhone'],receiver_name:['receiverName'],receiver_phone:['receiverPhone']};
@@ -338,10 +344,8 @@ async function collectExpressPaymentDetails(message:string,history:any[],info:an
   if(spamDetection?.isSpam&&consecutiveSpamCount+1>=MAX_CONSECUTIVE_SPAM)return withSpam({reply:PAUSE_SUPPORT_REPLY,shippingInfo:info,quickReplies:[],source:'gemini' as const,pauseChat:true});
  }catch(error){
   trace({node:'express_payment_details_gemini',status:'error',reason:error instanceof ChainError?error.code:'PAYMENT_DETAILS_FAILED',elapsedMs:Date.now()-started,detail:error instanceof ChainError?error.detail:errorDetail(error)});
-  const opsPhone=supplierState.dceOpsPhone||'0934691766';const reply=`Dạ hiện em chưa thể tiếp tục hoàn tất thông tin tự động. Anh/chị vui lòng liên hệ DCE Ops qua số ${opsPhone} để được hỗ trợ ạ.`;
-  const shippingInfo={...info,needsStaff:true,nextAction:'NEEDS_STAFF',nextQuestion:reply,serviceDraft:{...oldDraft,paymentCollectionStatus:'needs_staff',needsStaff:true}};
-  trace({node:'express_payment_details_ops_handover',status:'ok',reason:'GEMINI_PAYMENT_DETAILS_UNAVAILABLE',detail:{opsPhone,output:reply}});
-  return {...withSpam({reply,shippingInfo,quickReplies:[],source:'rule' as const,handoverToOps:true})};
+  trace({node:'express_payment_details_silent',status:'info',reason:'GEMINI_FAILED_NO_FALLBACK'});
+  return {reply:'',shippingInfo:info,quickReplies:[],source:'gemini' as const,suppressed:true,...(spamDetection?{spamDetection}:{})};
  }
  const proposed=g?.value?.fields||{};let invalidPhone=false;
  const name=typeof proposed.customerName==='string'?proposed.customerName.trim():'';
@@ -398,7 +402,23 @@ export async function expressStep(message:string,history:any[],current:any,call:
  const awaitingSupportUpdate=before.serviceDraft?.expressSupportHandoffAwaitingUpdate===true;
  const suppressForSupportHandoff=(info:any)=>({reply:'',shippingInfo:{...baseInfo(info),serviceDraft:{...baseInfo(info).serviceDraft,expressSupportHandoffAwaitingUpdate:true},nextAction:'SUPPORT_HANDOFF_SILENT',nextQuestion:''},quickReplies:[],source:'rule' as const,suppressed:true});
  if(before.serviceDraft?.paymentCollectionStatus==='collecting')return collectExpressPaymentDetails(message,history,before,call,trace,undefined,consecutiveSpamCount);
- if(before.isConfirmed){trace({node:'rule',status:'ok',reason:'CONFIRMED_ORDER_SUPPORT'});return {reply:SUPPORT_MESSAGE,shippingInfo:original,quickReplies:[],source:'rule' as const};}
+ if(before.isConfirmed){
+  const started=Date.now();
+  try{
+   const g=await call(CONFIRMED_ORDER_SYSTEM,{message,history:recentHistory(history,message).slice(-7),currentInfo:before},schema);
+   const spam=g.value?.spamDetection&&typeof g.value.spamDetection.isSpam==='boolean'?{isSpam:g.value.spamDetection.isSpam,reason:typeof g.value.spamDetection.reason==='string'?g.value.spamDetection.reason.slice(0,300):''}:undefined;
+   trace({node:'confirmed_order_gemini',status:'ok',reason:'GEMINI_HANDLES_CONFIRMED_ORDER_MESSAGE',elapsedMs:Date.now()-started,detail:{...g.detail,intent:g.value?.intent,reply:g.value?.reply}});
+   if(spam)turnSpamDetection=spam;
+   if(spam?.isSpam&&consecutiveSpamCount+1>=MAX_CONSECUTIVE_SPAM)return {reply:PAUSE_SUPPORT_REPLY,shippingInfo:before,quickReplies:[],source:'gemini' as const,pauseChat:true,spamDetection:spam};
+   const reply=typeof g.value?.reply==='string'?g.value.reply.trim().slice(0,1600):'';
+   if(!reply){trace({node:'confirmed_order_silent',status:'info',reason:'GEMINI_RETURNED_EMPTY_REPLY'});return {reply:'',shippingInfo:before,quickReplies:[],source:'gemini' as const,suppressed:true,...(spam?{spamDetection:spam}:{})};}
+   return {reply,shippingInfo:{...before,nextQuestion:reply},quickReplies:[],source:'gemini' as const,...(spam?{spamDetection:spam}:{})};
+  }catch(error){
+   trace({node:'confirmed_order_gemini',status:'error',reason:error instanceof ChainError?error.code:'GEMINI_CONFIRMED_ORDER_FAILED',elapsedMs:Date.now()-started,detail:error instanceof ChainError?error.detail:errorDetail(error)});
+   trace({node:'confirmed_order_silent',status:'info',reason:'GEMINI_FAILED_NO_FALLBACK'});
+   return {reply:'',shippingInfo:before,quickReplies:[],source:'gemini' as const,suppressed:true};
+  }
+ }
  if(before.serviceDraft?.ruleOnlyMode===true&&before.serviceDraft?.quoteStatus!=='quoted'){
   const ruleOnlyConfirm=confirmRule(message,before);
   if(ruleOnlyConfirm){trace({node:'rule',status:'ok',reason:'RULE_ONLY_ORDER_CONFIRMED'});return {...ruleOnlyConfirm,shippingInfo:{...ruleOnlyConfirm.shippingInfo,serviceDraft:{...before.serviceDraft,confirmationStatus:'quote_pending'},nextAction:'QUOTE_PENDING'},source:'rule' as const};}
@@ -423,11 +443,8 @@ export async function expressStep(message:string,history:any[],current:any,call:
    if((intent==='question'||(intent==='reject'&&before.serviceDraft.quoteDiscountApplied))&&!modelReply)throw new Error('GEMINI_POST_QUOTE_REPLY_EMPTY');
   }catch(error){
    trace({node:'express_quote_intent_gemini',status:'error',reason:error instanceof ChainError?error.code:'GEMINI_QUOTE_INTENT_FAILED',elapsedMs:Date.now()-started,detail:error instanceof ChainError?error.detail:errorDetail(error)});
-   const opsPhone=supplierState.dceOpsPhone||'0934691766';
-   const reply=`Dạ hiện em chưa thể tiếp tục tư vấn tự động. Anh/chị vui lòng liên hệ DCE Ops qua số ${opsPhone} để được hỗ trợ ạ.`;
-   const shippingInfo={...before,needsStaff:true,nextAction:'NEEDS_STAFF',nextQuestion:reply,isConfirmed:false,serviceDraft:{...before.serviceDraft,needsStaff:true}};
-   trace({node:'express_quote_tool_ops_handover',status:'ok',reason:'GEMINI_POST_QUOTE_UNAVAILABLE',detail:{opsPhone,customerMessage:message,output:reply,opsNotificationRequired:true}});
-   return withTurnSpam({reply,shippingInfo,quickReplies:[],source:'rule' as const,handoverToOps:true});
+   trace({node:'express_quote_gemini_silent',status:'info',reason:'GEMINI_FAILED_NO_FALLBACK'});
+   return {reply:'',shippingInfo:before,quickReplies:[],source:'gemini' as const,suppressed:true};
   }
   trace({node:'express_quote_intent_gemini',status:'ok',reason:'POST_QUOTE_INTENT_CLASSIFIED',elapsedMs:Date.now()-started,detail:{...geminiDetail,intent,reply:modelReply}});
 

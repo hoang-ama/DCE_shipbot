@@ -185,11 +185,6 @@ async function routeConversationCore(message:string,history:any[]=[],current:any
   const paused=done('',current,[],'rule','QUOTE_PENDING_MANUAL');
   return {...paused,suppressed:true};
  }
- if(current.serviceDraft?.confirmationStatus==='customer_confirmed'){
-  trace({node:'customer_confirmed_guard',status:'ok',reason:'MANUAL_FOLLOWUP_AFTER_CUSTOMER_CONFIRMATION'});
-  const paused=done('',current,[],'rule','CUSTOMER_CONFIRMED_MANUAL');
-  return {...paused,suppressed:true};
- }
  let result:any;
  const qwenTimeoutMs=Math.max(1,Math.min(chatbotAI.qwen.timeoutMs,(options.qwenDeadlineAt||Date.now()+chatbotAI.qwen.timeoutMs)-Date.now()));
  if(service==='express')result=await expressStep(message,history,current,call,trace,qwenTimeoutMs,!zaloExpressOnly,options.consecutiveSpamCount||0);

@@ -74,6 +74,10 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
             set -e
+            # Compose declares this as an external network; create it once if missing.
+            if ! docker network inspect dce-webhook-relay >/dev/null 2>&1; then
+              docker network create dce-webhook-relay >/dev/null 2>&1 || docker network inspect dce-webhook-relay >/dev/null
+            fi
             cd ~/dichung-ai-stack/DCE_shipbot
             git pull origin main
             # Nếu repo Private thì mở comment dòng dưới:

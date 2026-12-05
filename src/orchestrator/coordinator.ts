@@ -116,21 +116,14 @@ async function sendToOrderCustomer(
   if (!order.zaloUserId || !text) return false;
   let ok = false;
   if (!skipZaloSend) {
-    const res = await sendZaloOAReplyWithMeta(order.zaloUserId, text);
+    const res = await sendZaloOAReplyWithMeta(order.zaloUserId, text, 'AI_REPLY');
     ok = res.success;
   }
-  const sess = zaloUserSessions.get(order.zaloUserId);
-  if (sess && Array.isArray(sess.history)) {
-    sess.history.push({ role: 'model', content: text });
+  if (ok) {
+    const sess = zaloUserSessions.get(order.zaloUserId);
+    if (sess && Array.isArray(sess.history)) sess.history.push({ role: 'model', content: text });
+    await recordCrmInteraction(order.zaloUserId, 'bot', text, order.shippingInfo, 'ShipBot AI CSKH', order.chatSessionId);
   }
-  await recordCrmInteraction(
-    order.zaloUserId,
-    'bot',
-    text,
-    order.shippingInfo,
-    'ShipBot AI CSKH',
-    order.chatSessionId
-  );
   return ok;
 }
 
