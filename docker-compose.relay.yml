@@ -1,9 +1,0 @@
-services:
-  app:
-    networks:
-      dce-webhook-relay: {}
-
-networks:
-  dce-webhook-relay:
-    external: true
-    name: dce-webhook-relay

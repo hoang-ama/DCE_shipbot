@@ -4,70 +4,98 @@ services:
     container_name: dce-shipbot-db
     restart: unless-stopped
     command: ["postgres", "-p", "2732"]
+
     ports:
       - "${POSTGRES_PORT:-2732}:2732"
+
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-shipbot}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shipbot_secret}
       POSTGRES_DB: ${POSTGRES_DB:-shipbot_db}
       PGPORT: 2732
+
     volumes:
       - pg_data:/var/lib/postgresql/data
+
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -p 2732 -U ${POSTGRES_USER:-shipbot} -d ${POSTGRES_DB:-shipbot_db}"]
       interval: 10s
       timeout: 5s
       retries: 5
 
+    networks:
+      default: {}
+
   app:
     image: ghcr.io/hoang-ama/dce_shipbot:latest
     build:
       context: .
       dockerfile: Dockerfile
+
     container_name: dce-shipbot-app
     restart: unless-stopped
+
     depends_on:
       postgres:
         condition: service_healthy
       qwen:
         condition: service_healthy
+
     ports:
       - "${PORT:-2700}:2700"
+
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       PORT: 2700
       APP_URL: ${APP_URL:-http://localhost:2700}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+
+      # Database
       DATABASE_URL: postgresql://${POSTGRES_USER:-shipbot}:${POSTGRES_PASSWORD:-shipbot_secret}@postgres:2732/${POSTGRES_DB:-shipbot_db}
+
+      # Gemini
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+
+      # Zalo OA
       ZALO_APP_ID: ${ZALO_APP_ID:-}
       ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}
       ZALO_OA_ACCESS_TOKEN: ${ZALO_OA_ACCESS_TOKEN:-}
       ZALO_REFRESH_TOKEN: ${ZALO_REFRESH_TOKEN:-}
+
+      # Webhook forwarding
       ZALO_WEBHOOK_FORWARD_URL: ${ZALO_WEBHOOK_FORWARD_URL:-}
       ZALO_WEBHOOK_RELAY_SECRET: ${ZALO_WEBHOOK_RELAY_SECRET:-}
-      # QWEN_LOCAL_URL remains as a compatibility alias for older app builds.
+      ZALO_OA_SECRET_KEY: ${ZALO_OA_SECRET_KEY:-}
+
+      # Qwen
+      # Compatibility alias for older app builds.
       QWEN_LOCAL_URL: ${QWEN_LOCAL_URL:-http://qwen:8765}
       QWEN_VPS_URL: ${QWEN_VPS_URL:-http://qwen:8765}
       QWEN_VPS_TOKEN: ${QWEN_VPS_TOKEN:-}
       QWEN_DESKTOP_URL: ${QWEN_DESKTOP_URL:-}
       QWEN_DESKTOP_TOKEN: ${QWEN_DESKTOP_TOKEN:-}
+
     networks:
       default: {}
+      dce-webhook-relay: {}
 
   qwen:
     build:
       context: ./chatbot/passenger-transport/llm
       dockerfile: Dockerfile
+
     container_name: dce-shipbot-qwen
     restart: unless-stopped
+
     environment:
       QWEN_MODEL_ID: ${QWEN_MODEL_ID:-Qwen/Qwen3-0.6B}
       QWEN_HOST: 0.0.0.0
       QWEN_PORT: 8765
       QWEN_API_TOKEN: ${QWEN_VPS_TOKEN:-}
       HF_HOME: /data/huggingface
+
     volumes:
       - qwen_cache:/data/huggingface
+
     healthcheck:
       test: ["CMD", "python", "-c", "import json,urllib.request; data=json.load(urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=5)); raise SystemExit(0 if data.get('ready') else 1)"]
       interval: 15s
@@ -75,6 +103,17 @@ services:
       start_period: 20m
       retries: 5
 
+    networks:
+      default: {}
+
 volumes:
   pg_data:
   qwen_cache:
+
+networks:
+  default:
+    driver: bridge
+
+  dce-webhook-relay:
+    external: true
+    name: dce-webhook-relay

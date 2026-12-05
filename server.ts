@@ -279,7 +279,7 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
       payload: req.body,
       rawBody: (req as Request & { rawBody?: Buffer }).rawBody,
       signature: req.get('x-zevent-signature') || undefined,
-      appSecret: process.env.ZALO_APP_SECRET,
+      appSecret: process.env.ZALO_OA_SECRET_KEY,
     });
     if (!authenticatedAdminEvent) {
       console.warn('[ZALO_EVENT] type=oa_send source=OA_ADMIN authenticated=false action=ignored');
