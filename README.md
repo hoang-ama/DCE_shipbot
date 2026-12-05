@@ -193,6 +193,12 @@ npm start
 ## Human Handover
 
 - AI được pause theo từng khách trong 30 phút kể từ hoạt động gần nhất của Ops hoặc khách. Deadline `crm_customers.human_pause_until` độc lập với phiên chat cố định 24 giờ.
-- Chỉ sự kiện `oa_send_*` có `sender.admin_id` hợp lệ mới bắt đầu handover. Direct webhook xác thực `X-ZEvent-Signature`; Relay Mode chuyển nguyên payload và Test Bot chỉ nhận sau khi kiểm tra Bearer secret.
+- Chỉ sự kiện `oa_send_*` có `sender.admin_id` hợp lệ mới bắt đầu handover. Webhook production xác thực `X-ZEvent-Signature`, trả lời Zalo và tiếp tục xử lý tại production. Nếu cấu hình relay, một bản sao payload được gửi bất đồng bộ sang test bot sau bước xác thực; lỗi hoặc quá tải relay không chặn luồng production.
+- Docker Compose mặc định không phụ thuộc mạng `dce-webhook-relay`. Chỉ khi cần chuyển bản sao sang test bot, cấu hình URL và Bearer secret rồi tạo mạng (một lần) và chạy Compose kèm overlay:
+  ```bash
+  docker network create dce-webhook-relay
+  docker compose -f docker-compose.yml -f docker-compose.relay.yml up -d
+  ```
+  Relay tùy chọn; luồng production vẫn tự xử lý tin khi không có mạng hoặc relay gặp lỗi.
 - Trong pause, tin khách được lưu CRM nhưng không tăng AI message count, cập nhật shippingInfo, gọi LLM hay gửi phản hồi AI. Spam pause, giới hạn phiên, OA Live và Test Unlock vẫn tách biệt.
 - Gửi thủ công qua CRM tạo pause trực tiếp; thông báo nghiệp vụ và tin CRM được gửi theo purpose riêng. Không triển khai hoặc restart Production tự động.

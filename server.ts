@@ -57,6 +57,7 @@ import { randomUUID } from 'node:crypto';
 import { applySpamAssessment, ensureConversationControl, getPauseReason, MAX_CONSECUTIVE_SPAM, MAX_CUSTOMER_MESSAGES, PAUSE_SUPPORT_REPLY, pauseConversation, recordCustomerMessage, withKeyedSerialLock } from './src/modules/conversation/control';
 import { classifyZaloEvent, normalizeZaloId } from './src/modules/zalo/event-classifier';
 import { verifyZaloWebhookSignature } from './src/modules/zalo/webhook-signature';
+import { createZaloWebhookRelay } from './src/modules/zalo/webhook-relay';
 import { getConversationGeneration } from './src/modules/handover/generation';
 
 // Web chat
@@ -252,36 +253,10 @@ function isDuplicateInboundZaloMessage(userId: string, rawMessageId: unknown): b
 
 const ZALO_WEBHOOK_FORWARD_URL = (process.env.ZALO_WEBHOOK_FORWARD_URL || '').trim();
 const ZALO_WEBHOOK_RELAY_SECRET = (process.env.ZALO_WEBHOOK_RELAY_SECRET || '').trim();
-
-async function forwardZaloWebhookToRelay(payload: unknown): Promise<boolean> {
-  if (!ZALO_WEBHOOK_RELAY_SECRET) {
-    console.error('[Zalo Webhook Relay] Forwarding is configured but ZALO_WEBHOOK_RELAY_SECRET is empty.');
-    return false;
-  }
-
-  try {
-    const response = await fetch(ZALO_WEBHOOK_FORWARD_URL, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${ZALO_WEBHOOK_RELAY_SECRET}`,
-      },
-      body: JSON.stringify(payload),
-      // Keep the upstream Zalo webhook inside its response deadline. A failure
-      // returns 503 so Zalo can retry delivery instead of silently losing it.
-      signal: AbortSignal.timeout(2200),
-    });
-    if (!response.ok) {
-      console.error(`[Zalo Webhook Relay] Receiver returned HTTP ${response.status}.`);
-      return false;
-    }
-    console.info(`[Zalo Webhook Relay] Forwarded event successfully; status=${response.status}`);
-    return true;
-  } catch (error: any) {
-    console.error(`[Zalo Webhook Relay] Forward failed; error=${error?.cause?.code || error?.name || 'Error'}: ${error?.message || 'unknown'}`);
-    return false;
-  }
-}
+const zaloWebhookRelay = createZaloWebhookRelay({
+  forwardUrl: ZALO_WEBHOOK_FORWARD_URL,
+  relaySecret: ZALO_WEBHOOK_RELAY_SECRET,
+});
 
 const messageRouter = Router();
 // Explicitly opt in to live-Zalo internal preview. This mode never replies to
@@ -321,16 +296,10 @@ messageRouter.post('/api/zalo/webhook', async (req: Request, res: Response) => {
       : undefined;
   const replyToMsgId = message?.reply_to?.msg_id ? String(message.reply_to.msg_id) : undefined;
 
-  // In relay mode, acknowledge only after the internal receiver accepts the event.
-  // If relay delivery fails, return 503 so the sender can retry instead of dropping it.
-  if (ZALO_WEBHOOK_FORWARD_URL) {
-    const forwarded = await forwardZaloWebhookToRelay(req.body);
-    if (!forwarded) return res.status(503).json({ error: 1, message: 'Webhook relay unavailable' });
-    return res.status(200).json({ error: 0, message: 'Forwarded' });
-  }
-
-  // Legacy direct-processing mode acknowledges immediately to prevent Zalo retries.
+  // Production always owns and processes its own webhook. A test-bot copy is
+  // best-effort and detached so relay latency or failure cannot block this path.
   res.status(200).json({ error: 0, message: 'Received' });
+  zaloWebhookRelay.schedule(req.body);
 
   if (eventSource === 'OA_ADMIN') {
     await handleOAIntervention({
