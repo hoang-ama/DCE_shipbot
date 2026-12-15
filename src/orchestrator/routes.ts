@@ -9,7 +9,7 @@ import {
 import {
   handleCustomerZaloWorkflow,
   handlePartnerZaloMessage,
-} from './coordinator';
+} from '../chatbot/conversation/orchestrator';
 
 export function createDispatchRouter() {
   const router = express.Router();

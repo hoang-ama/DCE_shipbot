@@ -45,6 +45,14 @@ CREATE TABLE IF NOT EXISTS zalo_auth (
         value TEXT NOT NULL,
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
       );
+      CREATE TABLE IF NOT EXISTS ops_accounts (
+        user_id TEXT PRIMARY KEY,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS supplier_accounts (
+        user_id TEXT PRIMARY KEY,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
       CREATE TABLE IF NOT EXISTS standard_price_routes (
         id VARCHAR(100) PRIMARY KEY,
         route_code VARCHAR(50) NOT NULL UNIQUE,

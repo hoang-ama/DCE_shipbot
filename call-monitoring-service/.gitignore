@@ -1,0 +1,30 @@
+# Environment
+.env
+.env.*
+!.env.example
+
+# Runtime configuration
+runtime/*
+!runtime/.gitkeep
+!runtime/service.env.example
+
+# Secrets
+secrets/
+.ssh/
+*.pem
+*.key
+
+# Runtime data
+data/*
+!data/.gitkeep
+logs/*
+!logs/.gitkeep
+
+# Dependencies
+node_modules/
+
+# Temporary files
+*.log
+*.zip
+*.swp
+.DS_Store

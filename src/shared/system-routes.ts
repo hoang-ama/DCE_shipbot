@@ -1,32 +1,21 @@
-import express, { Request, Response } from 'express';
+import { Response, Request, Router } from 'express';
 import path from 'path';
-import { Router } from 'express';
 import { ROOT_DIR as __dirname } from '../config/paths';
 import { adminPasscode } from '../config/env';
 import { constantTimeEquals, isAdminAuthorized } from './access-guard';
-import { getQwenRoutingStatus, setQwenTarget, type QwenTarget } from '../chatbot/services/qwen-routing';
 
 export const router = Router();
 
-router.get('/api/config/qwen-route', async (req: Request, res: Response) => {
-  if (!isAdminAuthorized(req)) return res.status(401).json({ error: 'ADMIN_AUTH_REQUIRED' });
-  res.setHeader('Cache-Control', 'no-store');
-  return res.json(await getQwenRoutingStatus());
+router.get('/api/auth/status', (req: Request, res: Response) => {
+  const authRequired = Boolean(adminPasscode) || process.env.NODE_ENV === 'production';
+  res.json({ authRequired, authorized: Boolean(adminPasscode) && isAdminAuthorized(req) });
 });
 
-router.post('/api/config/qwen-route', async (req: Request, res: Response) => {
-  if (!isAdminAuthorized(req)) return res.status(401).json({ error: 'ADMIN_AUTH_REQUIRED' });
-  const target = req.body?.target;
-  if (target !== 'vps' && target !== 'local') return res.status(400).json({ error: 'QWEN_TARGET_INVALID' });
-  setQwenTarget(target as QwenTarget);
-  res.setHeader('Cache-Control', 'no-store');
-  return res.json(await getQwenRoutingStatus());
-});
-
-router.post('/api/config/qwen-route/check', async (req: Request, res: Response) => {
-  if (!isAdminAuthorized(req)) return res.status(401).json({ error: 'ADMIN_AUTH_REQUIRED' });
-  res.setHeader('Cache-Control', 'no-store');
-  return res.json(await getQwenRoutingStatus());
+router.post('/api/auth/verify', (req: Request, res: Response) => {
+  const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+  if (!adminPasscode) return res.status(503).json({ success: false, error: 'ADMIN_AUTH_NOT_CONFIGURED' });
+  if (!passcode || !constantTimeEquals(passcode, adminPasscode)) return res.status(401).json({ success: false, error: 'ADMIN_AUTH_REQUIRED' });
+  return res.json({ success: true, authRequired: true });
 });
 
 router.get('/api/health', (_req: Request, res: Response) => {
@@ -34,27 +23,8 @@ router.get('/api/health', (_req: Request, res: Response) => {
     status: 'ok',
     hasApiKey: !!process.env.GEMINI_API_KEY,
     model: 'gemini-3.1-flash-lite',
-    authRequired: Boolean(adminPasscode),
+    authRequired: Boolean(adminPasscode) || process.env.NODE_ENV === 'production',
   });
-});
-
-router.get('/api/auth/status', (req: Request, res: Response) => {
-  res.json({
-    authRequired: Boolean(adminPasscode),
-    authorized: isAdminAuthorized(req),
-  });
-});
-
-router.post('/api/auth/verify', (req: Request, res: Response) => {
-  const { passcode } = req.body || {};
-  if (!adminPasscode) {
-    return res.json({ success: true, authRequired: false });
-  }
-  const candidate = typeof passcode === 'string' ? passcode.trim() : '';
-  if (candidate && constantTimeEquals(candidate, adminPasscode)) {
-    return res.json({ success: true, authRequired: true });
-  }
-  return res.status(401).json({ success: false, error: 'Mật khẩu quản trị không đúng!' });
 });
 
 router.get('/api/export-dify-dsl', (_req: Request, res: Response) => {

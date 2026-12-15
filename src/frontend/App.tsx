@@ -1,24 +1,27 @@
-import { ServiceDraftCard } from './components/ServiceDraftCard';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import { Header } from './components/Header';
 import { ExperimentChatPanel } from './components/experiment/ExperimentChatPanel';
-import { MainChatTestContextPanel } from './components/experiment/MainChatTestContextPanel';
-import { ZaloLiveChatPanel } from './components/ZaloLiveChatPanel';
-import { WaybillCard } from './components/WaybillCard';
+import { ExpressBasicContextPanel } from './components/experiment/ExpressBasicContextPanel';
+import { type ExpressBasicQuoteView } from './components/express-basic/ExpressBasicContextView';
+import { ZaloExpressContextPanel } from './components/express-basic/ZaloExpressContextPanel';
+import { PanelErrorBoundary } from './components/common/PanelErrorBoundary';
+import { AdminAuthModal } from './components/AdminAuthModal';
+import { installAdminFetchInterceptor } from './utils/auth';
+import type { ExpressFormInput, FormValidationResult } from '../modules/forms/express/types';
+import { ZaloLiveChatPanel, type LiveCustomer } from './components/ZaloLiveChatPanel';
 import { SamplePromptsModal } from './components/SamplePromptsModal';
 import { OrderHistoryModal } from './components/OrderHistoryModal';
 import { SuccessOrderModal } from './components/SuccessOrderModal';
 import { ZaloStatusModal } from './components/ZaloStatusModal';
 import { CrmModal } from './components/CrmModal';
-import { AdminAuthModal } from './components/AdminAuthModal';
+import { TestSessionsModal } from './components/TestSessionsModal';
 import { DispatchMonitorModal } from './components/DispatchMonitorModal';
-import { QwenRouteModal, type QwenRouteState, type QwenTarget } from './components/QwenRouteModal';
-import { installAdminFetchInterceptor } from './utils/auth';
+import { expressBasicQuoteChatMessageId, shouldSyncExpressBasicQuoteToChat } from './utils/express-basic-quote-sync';
 import { resolveAddressForDraft } from '../chatbot/validation/field-check';
 import { AITrace, ChatMessage, ShippingInfo, OrderRecord, RoutingConfig } from '../shared/types';
 import {
@@ -31,27 +34,53 @@ import {
 } from './utils/logistics';
 
 const STORAGE_ORDERS_KEY = 'dev_bot_saved_orders_v1';
-const MAIN_ZALO_WELCOME = 'Dạ, em hỗ trợ chuyển phát nhanh ạ. Anh/chị cho em xin địa chỉ hoặc điểm lấy hàng cụ thể nhé.';
+const EXPRESS_BASIC_WELCOME = 'Xin chào! Đây là khung thử nghiệm Đi Chung Express.';
+type ExpressBasicView = { formSent: boolean; closed: boolean; intent: string | null; draft: ExpressFormInput; draftVersion: number; validation?: FormValidationResult; quoteHistory?: ExpressBasicQuoteView[] };
+const EMPTY_EXPRESS_DRAFT: ExpressFormInput = { pickup: '', destination: '', items: [], deliveryTime: '', notes: '' };
+const EMPTY_EXPRESS_BASIC_VIEW: ExpressBasicView = { formSent: false, closed: false, intent: null, draft: EMPTY_EXPRESS_DRAFT, draftVersion: 0, quoteHistory: [] };
 const INITIAL_MAIN_ZALO_INFO: ShippingInfo = { ...INITIAL_SHIPPING_INFO, mainVertical: 'chuyen_hang', subVertical: 'express' };
+function normalizeLegacyShippingInfo(info: Partial<ShippingInfo> & Record<string, any>): ShippingInfo {
+  const base = INITIAL_SHIPPING_INFO;
+  const cargo: Partial<ShippingInfo['cargo']> = info.cargo && typeof info.cargo === 'object' ? info.cargo : {};
+  const dimensions: Partial<ShippingInfo['cargo']['dimensions']> = cargo.dimensions && typeof cargo.dimensions === 'object' ? cargo.dimensions : {};
+  return {
+    ...base,
+    ...info,
+    sender: { ...base.sender, ...(info.sender && typeof info.sender === 'object' ? info.sender : {}) },
+    receiver: { ...base.receiver, ...(info.receiver && typeof info.receiver === 'object' ? info.receiver : {}) },
+    cargo: {
+      ...base.cargo,
+      ...cargo,
+      dimensions: {
+        ...base.cargo.dimensions,
+        ...dimensions,
+        raw: typeof dimensions.raw === 'string' ? dimensions.raw : '',
+      },
+    },
+  };
+}
 type WorkspaceId = 'zalo_live' | 'main_test';
 
 const WORKSPACES: Array<{ id: WorkspaceId; label: string }> = [
-  { id: 'zalo_live', label: 'Chat chính · Zalo thật' },
-  { id: 'main_test', label: 'Chat chính thử nghiệm · Luồng Zalo' },
+  { id: 'zalo_live', label: '1 · Chat chính · Zalo thật' },
+  { id: 'main_test', label: 'Chat chính thử nghiệm · Express Basic' },
 ];
 
 export default function App() {
   const [shippingInfo, setShippingInfo] = useState<ShippingInfo>(INITIAL_MAIN_ZALO_INFO);
   const [isExperimentMode, setIsExperimentMode] = useState(false);
   const [experimentMessages, setExperimentMessages] = useState<ChatMessage[]>([{
-    id: 'experiment-welcome', sender: 'bot', text: MAIN_ZALO_WELCOME,
+    id: 'experiment-welcome', sender: 'bot', text: EXPRESS_BASIC_WELCOME,
     timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
   }]);
   const [isExperimentLoading, setIsExperimentLoading] = useState(false);
   const [experimentId, setExperimentId] = useState(() => `experiment-${Date.now()}`);
-  const [experimentShippingInfo, setExperimentShippingInfo] = useState<ShippingInfo>(() => ({ ...INITIAL_MAIN_ZALO_INFO, trackingCode: generateTrackingCode() }));
+  const [expressBasicView, setExpressBasicView] = useState<ExpressBasicView>({ ...EMPTY_EXPRESS_BASIC_VIEW, draft: { ...EMPTY_EXPRESS_DRAFT } });
+  const [liveCustomer, setLiveCustomer] = useState<LiveCustomer | null>(null);
   const [trackingCode, setTrackingCode] = useState<string>(generateTrackingCode());
   const [hasApiKey, setHasApiKey] = useState<boolean>(true);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
 
   // Modals state
   const [isSamplesOpen, setIsSamplesOpen] = useState<boolean>(false);
@@ -60,12 +89,8 @@ export default function App() {
   const [isZaloOpen, setIsZaloOpen] = useState<boolean>(false);
   const [isZaloConnected, setIsZaloConnected] = useState<boolean | null>(null);
   const [isCrmOpen, setIsCrmOpen] = useState<boolean>(false);
+  const [isTestSessionsOpen, setIsTestSessionsOpen] = useState<boolean>(false);
   const [isDispatchOpen, setIsDispatchOpen] = useState<boolean>(false);
-  const [isAuthOpen, setIsAuthOpen] = useState<boolean>(false);
-  const [isAuthRequired, setIsAuthRequired] = useState<boolean>(false);
-  const [isQwenRouteOpen, setIsQwenRouteOpen] = useState(false);
-  const [qwenRouteState, setQwenRouteState] = useState<QwenRouteState | null>(null);
-  const [isQwenRouteBusy, setIsQwenRouteBusy] = useState(false);
   const [routingConfig, setRoutingConfig] = useState<RoutingConfig>({
     opsPhone: DCE_OPS_PHONE,
     supplierName: DEFAULT_SUPPLIER_NAME,
@@ -82,37 +107,9 @@ export default function App() {
     }
   });
 
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
 
-  const refreshQwenRoute = async () => {
-    setIsQwenRouteBusy(true);
-    try {
-      const response = await fetch('/api/config/qwen-route/check', { method: 'POST', cache: 'no-store' });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      setQwenRouteState(await response.json());
-    } catch (error) {
-      console.warn('Could not check Qwen endpoints:', error);
-    } finally {
-      setIsQwenRouteBusy(false);
-    }
-  };
-
-  const selectQwenTarget = async (target: QwenTarget) => {
-    setIsQwenRouteBusy(true);
-    try {
-      const response = await fetch('/api/config/qwen-route', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target }), cache: 'no-store',
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      setQwenRouteState(await response.json());
-    } catch (error) {
-      console.error('Could not change Qwen target:', error);
-    } finally {
-      setIsQwenRouteBusy(false);
-    }
-  };
-
-  const loadProtectedBootstrapData = () => {
-    void refreshQwenRoute();
+  const loadBootstrapData = () => {
     fetch('/api/zalo/status')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -145,12 +142,20 @@ export default function App() {
       .catch(() => {});
   };
 
-  // Check server health, Admin auth & Zalo status
+  // Preserve Shipbot's Admin Passcode gate on the migrated Test Bot interface.
   useEffect(() => {
-    installAdminFetchInterceptor(() => {
-      setIsAuthRequired(true);
-      setIsAuthOpen(true);
-    });
+    const onAuthRequired = () => setIsAuthOpen(true);
+    window.addEventListener('dce-admin-auth-required', onAuthRequired);
+    installAdminFetchInterceptor(onAuthRequired);
+    fetch('/api/auth/status').then(r => r.json()).then(data => {
+      setAuthRequired(Boolean(data?.authRequired));
+      if (data?.authRequired && !data?.authorized) setIsAuthOpen(true);
+    }).catch(() => undefined);
+    return () => window.removeEventListener('dce-admin-auth-required', onAuthRequired);
+  }, []);
+
+  // Load health and bootstrap data. Protected calls use the saved passcode.
+  useEffect(() => {
 
     fetch('/api/health')
       .then((res) => res.json())
@@ -161,26 +166,9 @@ export default function App() {
         console.warn('Could not contact /api/health:', err);
       });
 
-    fetch('/api/auth/status')
-      .then((res) => res.json())
-      .then((data) => {
-        setIsAuthRequired(Boolean(data.authRequired));
-        if (data.authRequired && !data.authorized) {
-          setIsAuthOpen(true);
-        } else {
-          loadProtectedBootstrapData();
-        }
-      })
-      .catch(() => {
-        loadProtectedBootstrapData();
-      });
+    loadBootstrapData();
   }, []);
 
-  useEffect(() => {
-    if (!isQwenRouteOpen) return;
-    const interval = window.setInterval(() => { void refreshQwenRoute(); }, 15_000);
-    return () => window.clearInterval(interval);
-  }, [isQwenRouteOpen]);
 
   // Save orders to localStorage on change
   useEffect(() => {
@@ -193,7 +181,20 @@ export default function App() {
 
   const handleSimulateQuote = (quoteAmountVnd: number) => {
     if (!shippingInfo.isComplete) return;
+    const quoteText = `Dạ, bên em xin gửi báo giá cước vận chuyển cho đơn hàng của anh/chị là ${quoteAmountVnd.toLocaleString('vi-VN')}đ ạ. Anh/chị xem mức giá này có phù hợp không để em hỗ trợ tiếp nhé!`;
     const now = new Date();
+    const simulatedMessage: ChatMessage = {
+      id: `bot-simulated-quote-${Date.now()}`,
+      sender: 'bot',
+      text: quoteText,
+      timestamp: now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+      aiTrace: {
+        source: 'rule',
+        reason: 'SIMULATED_OPS_QUOTE',
+        elapsedMs: 0,
+        steps: [{ node: 'ops_quote_simulation', status: 'ok', reason: 'SIMULATED_ONLY_NO_EXTERNAL_SEND', detail: { quoteAmountVnd } }],
+      },
+    };
     setShippingInfo((current) => ({
       ...current,
       isConfirmed: false,
@@ -208,6 +209,7 @@ export default function App() {
         quoteMarkedBy: 'Ops giả lập',
       },
     }));
+    setMessages((previous) => [...previous, simulatedMessage]);
   };
 
   const handleUpdateShippingInfo = (updated: ShippingInfo) => {
@@ -222,38 +224,34 @@ export default function App() {
     });
   };
 
-  const handleLiveCustomerChange = useCallback((customer: { shipping_info?: unknown } | null) => {
-    const info = customer?.shipping_info;
-    if (!info || typeof info !== 'object' || Array.isArray(info)) {
-      setShippingInfo({ ...INITIAL_MAIN_ZALO_INFO });
-      return;
-    }
-    const merged = { ...INITIAL_MAIN_ZALO_INFO, ...(info as Partial<ShippingInfo>) };
-    setShippingInfo(merged);
-    setTrackingCode(typeof (info as Record<string, unknown>).trackingCode === 'string'
-      ? String((info as Record<string, unknown>).trackingCode)
-      : generateTrackingCode());
+  const handleLiveCustomerChange = useCallback((customer: LiveCustomer | null) => {
+    setLiveCustomer(customer);
   }, []);
 
   const handleReset = () => {
-    setShippingInfo({ ...INITIAL_MAIN_ZALO_INFO });
     setTrackingCode(generateTrackingCode());
   };
 
   const resetExperimentSession = () => {
+    if (experimentId) {
+      void fetch('/api/express-basic/session/reset', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ experimentId }),
+      }).catch(() => undefined);
+    }
     setExperimentId(`experiment-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
-    setExperimentShippingInfo({ ...INITIAL_MAIN_ZALO_INFO });
+    setExpressBasicView({ ...EMPTY_EXPRESS_BASIC_VIEW, draft: { ...EMPTY_EXPRESS_DRAFT, items: [] } });
     setExperimentMessages([{
-      id: `experiment-welcome-main-test-${Date.now()}`, sender: 'bot',
-      text: MAIN_ZALO_WELCOME,
+      id: `experiment-welcome-main_test-${Date.now()}`, sender: 'bot',
+      text: EXPRESS_BASIC_WELCOME,
       timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
     }]);
     setIsExperimentLoading(false);
   };
 
   const switchWorkspace = (workspace: WorkspaceId) => {
-    if (workspace === 'zalo_live') setIsExperimentMode(false);
-    else setIsExperimentMode(true);
+    if (isExperimentLoading) return;
+    setIsExperimentMode(workspace === 'main_test');
   };
 
   const handleSendExperimentMessage = async (userText: string) => {
@@ -266,67 +264,39 @@ export default function App() {
     setExperimentMessages(newMessages);
     setIsExperimentLoading(true);
     try {
-      const historyPayload = newMessages.map(message => ({ role: message.sender === 'user' ? 'user' : 'model', content: message.text }));
       const data = await (async () => {
-          const response = await fetch('/api/express-agent/playground', {
+          const response = await fetch('/api/express-basic/playground', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ experimentId, messageId: userMsg.id, message: userText, history: historyPayload, currentInfo: experimentShippingInfo, debug: true }),
+            body: JSON.stringify({ experimentId, messageId: userMsg.id, message: userText }),
             signal: AbortSignal.timeout(180_000),
           });
           const result = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(result.error || `Express Agent lỗi HTTP ${response.status}`);
+          if (!response.ok) throw new Error(result.error || `Express Basic lỗi HTTP ${response.status}`);
           return result;
         })();
-      if (data.shippingInfo) setExperimentShippingInfo(data.shippingInfo);
+      setExpressBasicView((previous) => ({ formSent: Boolean(data.formSent), closed: Boolean(data.closed), intent: data.intent || null, draft: data.draft || previous.draft, draftVersion: Number.isInteger(data.draftVersion) ? data.draftVersion : previous.draftVersion, validation: data.validation, quoteHistory: data.quote ? [...(previous.quoteHistory || []).filter((quote) => quote.quoteVersion !== data.quote.quoteVersion), data.quote] : previous.quoteHistory }));
       if (data.paused && !data.reply) return;
-      if (data.suppressed) return;
+      if (data.suppressed || typeof data.reply !== 'string' || !data.reply.trim()) return;
       setExperimentMessages(previous => [...previous, {
-        id: `experiment-bot-${Date.now()}`, sender: 'bot', text: data.reply || 'Bot chưa tạo được phản hồi.',
+        id: Number.isInteger(data.quoteVersion) ? `main-test-quote-${experimentId}-${data.quoteVersion}` : `experiment-bot-${Date.now()}`, sender: 'bot', text: data.reply,
         timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-        aiTrace: data.aiTrace, replyToId: userMsg.id,
+        aiTrace: data.aiTrace, replyToId: userMsg.id, ...(typeof data.formPath === 'string' && /^\/form\/express\?t=[a-f0-9]{64}$/u.test(data.formPath) ? { formPath: data.formPath } : {}),
       }]);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      setExperimentMessages(previous => [...previous, {
-        id: `experiment-error-${Date.now()}`, sender: 'bot',
-        text: `Không thể kết nối chatbot thử nghiệm. ${message}`,
-        timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }), replyToId: userMsg.id,
-        aiTrace: { source: 'error', reason: 'EXPERIMENT_CHAT_REQUEST_FAILED', elapsedMs: 0,
-          steps: [{ node: 'web_request', status: 'error', reason: 'EXPERIMENT_CHAT_REQUEST_FAILED' }] },
-      }]);
+      console.error('[Express Basic Playground] Request failed:', message);
     } finally { setIsExperimentLoading(false); }
   };
 
-  const handleSimulateExperimentQuote = (quoteAmountVnd: number) => {
-    if (!(experimentShippingInfo.isComplete || experimentShippingInfo.serviceDraft?.ready)) return;
-    const now = new Date();
-    const reply = `Dạ, bên em xin gửi báo giá cước vận chuyển cho đơn hàng của anh/chị là ${quoteAmountVnd.toLocaleString('vi-VN')}đ ạ. Anh/chị xem mức giá này có phù hợp không để em hỗ trợ tiếp nhé!`;
-    const botMessage: ChatMessage = {
-      id: `main-test-quote-${Date.now()}`,
-      sender: 'bot',
-      text: reply,
-      timestamp: now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      aiTrace: {
-        source: 'rule', reason: 'SIMULATED_OPS_QUOTE', elapsedMs: 0,
-        steps: [{ node: 'ops_quote_simulation', status: 'ok', reason: 'SIMULATED_ONLY_NO_EXTERNAL_SEND', detail: { quoteAmountVnd } }],
-      },
-    };
-    setExperimentShippingInfo((current) => ({
-      ...current,
-      isConfirmed: false,
-      nextAction: 'SIMULATED_QUOTE_SENT',
-      serviceDraft: {
-        ...(current.serviceDraft || { fields: {}, ready: true, missing: [] }),
-        ready: true,
-        missing: [],
-        quoteStatus: 'quoted',
-        quoteAmountVnd,
-        quoteMarkedAt: now.toISOString(),
-        quoteMarkedBy: 'Ops giả lập',
-      },
-    }));
-    setExperimentMessages((previous) => [...previous, botMessage]);
+  const handleExpressBasicQuoteAvailable = (quote: ExpressBasicQuoteView) => {
+    if (!shouldSyncExpressBasicQuoteToChat(quote)) return;
+    const id = expressBasicQuoteChatMessageId(experimentId, quote.quoteVersion);
+    setExperimentMessages((previous) => previous.some((message) => message.id === id) ? previous : [...previous, {
+      id, sender: 'bot', text: quote.reply,
+      timestamp: new Date(quote.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+      aiTrace: { source: 'rule', reason: 'EXPRESS_BASIC_FORM_QUOTE_SYNC', architecture: 'EXPRESS_BASIC', replySource: 'RULE_BASE', intent: 'INQUIRY', elapsedMs: 0, steps: [{ node: 'form_quote_sync', status: 'ok', reason: 'QUOTE_VERSION_DEDUPLICATED', detail: { experimentId, quoteVersion: quote.quoteVersion, draftVersion: quote.draftVersion, source: quote.source } }] },
+    }]);
   };
 
   const handleConfirmOrder = async () => {
@@ -378,16 +348,36 @@ export default function App() {
   };
 
   const handleSelectOrderFromHistory = (order: OrderRecord) => {
-    setShippingInfo({ ...order.shippingInfo, mainVertical: order.shippingInfo.mainVertical || "chuyen_hang", subVertical: order.shippingInfo.subVertical || "express" });
+    setShippingInfo({ ...normalizeLegacyShippingInfo(order.shippingInfo as Partial<ShippingInfo> & Record<string, any>), mainVertical: order.shippingInfo.mainVertical || "chuyen_hang", subVertical: order.shippingInfo.subVertical || "express" });
     setTrackingCode(order.trackingCode);
+    const systemNotice: ChatMessage = {
+      id: `sys-${Date.now()}`,
+      sender: 'system',
+      text: `Đã tải lại đơn hàng mã ${order.trackingCode}`,
+      timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+    };
+    setMessages((prev) => [...prev, systemNotice]);
   };
 
   const handleLoadOrderFromCrm = (info: any) => {
     if (info) {
-      setShippingInfo({ ...INITIAL_SHIPPING_INFO, ...info, ...(info.subVertical || info.mainVertical ? {} : (info.sender?.address || info.receiver?.address || info.cargo?.name ? {mainVertical:"chuyen_hang",subVertical:"express"} : {})) });
+      if (info.expressBasic === true) return;
+      const normalizedInfo = normalizeLegacyShippingInfo(info);
+      if (!info.subVertical && !info.mainVertical && (info.sender?.address || info.receiver?.address || info.cargo?.name)) {
+        normalizedInfo.mainVertical = 'chuyen_hang';
+        normalizedInfo.subVertical = 'express';
+      }
+      setShippingInfo(normalizedInfo);
       if (info.trackingCode) {
         setTrackingCode(info.trackingCode);
       }
+      const systemNotice: ChatMessage = {
+        id: `sys-${Date.now()}`,
+        sender: 'system',
+        text: `Đã nạp dữ liệu đơn hàng từ khách hàng Zalo vào Phiếu Vận Đơn!`,
+        timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+      };
+      setMessages((prev) => [...prev, systemNotice]);
     }
   };
 
@@ -404,15 +394,13 @@ export default function App() {
         onOpenZaloStatus={() => setIsZaloOpen(true)}
         isZaloConnected={isZaloConnected}
         onOpenCrm={() => setIsCrmOpen(true)}
+        onOpenTestSessions={() => setIsTestSessionsOpen(true)}
         onOpenDispatch={() => setIsDispatchOpen(true)}
-        isAuthRequired={isAuthRequired}
-        onOpenAdminLogin={() => setIsAuthOpen(true)}
-        onOpenQwenRouter={() => { setIsQwenRouteOpen(true); void refreshQwenRoute(); }}
       />
 
       {/* Main App Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-5 lg:p-6 print:hidden">
-        <nav aria-label="Hai vùng chat" className="mb-4 grid grid-cols-1 gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm sm:grid-cols-2">
+        <nav aria-label="Khu vực chat" className="mb-4 grid grid-cols-1 gap-2 rounded-2xl sm:grid-cols-3 border border-slate-200 bg-white p-2 shadow-sm">
           {WORKSPACES.map((workspace) => {
             const active = (isExperimentMode ? 'main_test' : 'zalo_live') === workspace.id;
             return <button
@@ -426,35 +414,38 @@ export default function App() {
                 : 'bg-slate-50 text-slate-700 hover:bg-slate-100')}
             >{workspace.label}</button>;
           })}
+          <a href="/call-monitoring/" className="flex min-h-11 items-center rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 transition-colors hover:bg-sky-100 sm:text-sm">Call Monitoring</a>
         </nav>
 
-        {/* Live Zalo and the isolated Express Agent playground have separate state. */}
+        {/* Each workspace has its own chat context; only workspace 1 reads/sends CRM messages. */}
         <div className={`grid grid-cols-1 ${isExperimentMode ? 'lg:grid-cols-2' : 'lg:grid-cols-12'} gap-5 h-[calc(100vh-10.5rem)] min-h-[560px]`}>
           <div className={`${isExperimentMode ? 'lg:col-span-1' : 'lg:col-span-7'} h-full flex flex-col min-h-0`}>
-            {isExperimentMode ? <ExperimentChatPanel
+            {isExperimentMode ? <PanelErrorBoundary key="experiment-chat"><ExperimentChatPanel
               messages={experimentMessages}
               isLoading={isExperimentLoading}
               onSendMessage={handleSendExperimentMessage}
               onReset={() => resetExperimentSession()}
-            /> : <ZaloLiveChatPanel connected={isZaloConnected} onCustomerChange={handleLiveCustomerChange} />}
+              closed={expressBasicView.closed}
+            /></PanelErrorBoundary> : <PanelErrorBoundary key="zalo-live-chat"><ZaloLiveChatPanel connected={isZaloConnected} onCustomerChange={handleLiveCustomerChange} /></PanelErrorBoundary>}
           </div>
 
           {/* Companion panel belongs to the selected area and uses its matching data. */}
           {isExperimentMode ? <div className="lg:col-span-1 h-full min-h-0">
-            <MainChatTestContextPanel
-              info={experimentShippingInfo}
-              onSimulateQuote={handleSimulateExperimentQuote}
-              onReset={() => resetExperimentSession()}
-            />
+            <PanelErrorBoundary key={`experiment-context-${experimentId}`}><ExpressBasicContextPanel
+              key={experimentId}
+              experimentId={experimentId}
+              state={expressBasicView}
+              onDraftUpdate={(next) => setExpressBasicView((previous) => ({ ...previous, ...next }))}
+              onReset={resetExperimentSession}
+              onQuoteAvailable={handleExpressBasicQuoteAvailable}
+            /></PanelErrorBoundary>
           </div> : <div className="lg:col-span-5 h-full flex flex-col min-h-0">
-            {shippingInfo.subVertical === "express" ? <WaybillCard
-              shippingInfo={shippingInfo}
-              onUpdateInfo={handleUpdateShippingInfo}
-              onConfirmOrder={handleConfirmOrder}
-              onSimulateQuote={handleSimulateQuote}
-              trackingCode={trackingCode}
-              routingConfig={routingConfig}
-            /> : <ServiceDraftCard info={shippingInfo} onReset={handleReset} />}
+            {liveCustomer ? <PanelErrorBoundary key={JSON.stringify([liveCustomer.user_id, liveCustomer.current_session_id || ''])}>
+              {liveCustomer.current_session_id ? <ZaloExpressContextPanel
+                userId={liveCustomer.user_id}
+                conversationSessionId={liveCustomer.current_session_id}
+              /> : <section className="flex h-full items-center justify-center rounded-2xl border bg-white p-6"><p className="text-sm text-slate-500">Khách hàng chưa có phiên Express Basic.</p></section>}
+            </PanelErrorBoundary> : <section className="flex h-full items-center justify-center rounded-2xl border bg-white p-6"><p className="text-sm text-slate-500">Chọn khách hàng để xem thông tin vận chuyển.</p></section>}
           </div>}
         </div>
       </main>
@@ -463,7 +454,7 @@ export default function App() {
       <SamplePromptsModal
         isOpen={isSamplesOpen}
         onClose={() => setIsSamplesOpen(false)}
-        onSelectPrompt={handleSendExperimentMessage}
+        onSelectPrompt={(prompt) => { setIsExperimentMode(true); void handleSendExperimentMessage(prompt); }}
       />
 
       <OrderHistoryModal
@@ -498,6 +489,8 @@ export default function App() {
         onLoadOrderToWaybill={handleLoadOrderFromCrm}
       />
 
+      <TestSessionsModal isOpen={isTestSessionsOpen} onClose={() => setIsTestSessionsOpen(false)} />
+
       <DispatchMonitorModal
         isOpen={isDispatchOpen}
         onClose={() => setIsDispatchOpen(false)}
@@ -505,20 +498,9 @@ export default function App() {
 
       <AdminAuthModal
         isOpen={isAuthOpen}
+        canDismiss={!authRequired}
         onClose={() => setIsAuthOpen(false)}
-        onVerified={() => {
-          setIsAuthOpen(false);
-          loadProtectedBootstrapData();
-        }}
-      />
-
-      <QwenRouteModal
-        open={isQwenRouteOpen}
-        state={qwenRouteState}
-        busy={isQwenRouteBusy}
-        onSelect={selectQwenTarget}
-        onRefresh={refreshQwenRoute}
-        onClose={() => setIsQwenRouteOpen(false)}
+        onVerified={() => { setIsAuthOpen(false); loadBootstrapData(); }}
       />
     </div>
   );

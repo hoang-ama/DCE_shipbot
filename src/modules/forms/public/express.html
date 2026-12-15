@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#155eef">
+  <title>Đăng ký gửi hàng | Đi Chung Express</title>
+  <link rel="stylesheet" href="/form/express/style.css">
+  <script src="/form/express/form.js" defer></script>
+</head>
+<body>
+  <main class="page-shell">
+    <header class="brand-header">
+      <div class="brand-mark" aria-hidden="true">ĐC</div>
+      <div>
+        <p class="brand-name">ĐI CHUNG EXPRESS</p>
+        <h1>Đăng ký gửi hàng</h1>
+        <p class="intro">Vui lòng cung cấp thông tin bên dưới<br class="desktop-break"> để được hỗ trợ vận chuyển.</p>
+      </div>
+    </header>
+
+    <form id="express-form" novalidate>
+      <section class="form-section" aria-labelledby="pickup-heading">
+        <h2 id="pickup-heading"><span>1</span> Địa chỉ lấy hàng <b>*</b></h2>
+        <label class="sr-only" for="pickup">Địa chỉ lấy hàng</label>
+        <textarea id="pickup" name="pickup" rows="2" autocomplete="street-address" placeholder="Nhập địa chỉ hoặc link Google Maps"></textarea>
+        <p class="example">Ví dụ: Số 1 Đại Cồ Việt, Hà Nội</p>
+        <p id="feedback-pickup" class="field-feedback" data-feedback-for="pickup" aria-live="polite"><span class="field-status-icon" aria-hidden="true"></span><span class="field-feedback-text"></span></p>
+      </section>
+
+      <section class="form-section" aria-labelledby="destination-heading">
+        <h2 id="destination-heading"><span>2</span> Địa chỉ giao hàng <b>*</b></h2>
+        <label class="sr-only" for="destination">Địa chỉ giao hàng</label>
+        <textarea id="destination" name="destination" rows="2" autocomplete="street-address" placeholder="Nhập địa chỉ hoặc link Google Maps"></textarea>
+        <p class="example">Ví dụ: 123 đường Lạch Tray, Hải Phòng</p>
+        <p id="feedback-destination" class="field-feedback" data-feedback-for="destination" aria-live="polite"><span class="field-status-icon" aria-hidden="true"></span><span class="field-feedback-text"></span></p>
+      </section>
+
+      <section class="form-section items-section" aria-labelledby="items-heading">
+        <h2 id="items-heading"><span>3</span> Thông tin hàng hóa <b>*</b></h2>
+        <p class="items-guidance">Vui lòng nhập tên hàng hóa và ít nhất một trong hai thông tin: cân nặng hoặc kích thước (dài × rộng × cao). Bạn có thể cung cấp cả hai để được báo giá phù hợp hơn.</p>
+        <p class="example">Các kiện giống nhau có thể nhập chung một nhóm. Nếu cân nặng hoặc kích thước khác nhau, hãy thêm nhóm hàng hóa mới.</p>
+        <div id="items-list" class="items-list"></div>
+        <template id="item-template">
+          <article class="item-card" data-item-id="">
+            <div class="item-heading">
+              <h3 class="item-title">Hàng hóa số 1</h3>
+              <button class="remove-item" type="button" data-action="remove">Xóa hàng hóa</button>
+            </div>
+            <div class="item-field item-name-field">
+              <label data-label="name">Tên hàng hóa</label>
+              <input data-field="name" type="text" maxlength="200" autocomplete="off" placeholder="Ví dụ: 2 thùng sách">
+              <p class="field-feedback" data-subfeedback="name" aria-live="polite"><span class="field-status-icon" aria-hidden="true"></span><span class="field-feedback-text"></span></p>
+            </div>
+            <div class="item-field">
+              <label data-label="quantity">Số lượng kiện</label>
+              <input data-field="quantity" type="number" min="1" step="1" inputmode="numeric" value="1" aria-label="Số lượng kiện">
+              <p class="field-feedback" data-subfeedback="quantity" aria-live="polite"><span class="field-status-icon" aria-hidden="true"></span><span class="field-feedback-text"></span></p>
+            </div>
+            <div class="item-field">
+              <label data-label="weight">Cân nặng mỗi kiện</label>
+              <div class="weight-row">
+                <input data-field="weight" type="text" inputmode="decimal" autocomplete="off" placeholder="5" aria-label="Cân nặng">
+                <select data-field="weightUnit" aria-label="Đơn vị cân nặng">
+                  <option value="kg">kg</option>
+                  <option value="g">g</option>
+                  <option value="lạng">lạng</option>
+                  <option value="yến">yến</option>
+                  <option value="tạ">tạ</option>
+                  <option value="tấn">tấn</option>
+                </select>
+              </div>
+              <p class="example">Nhập số dương, có thể dùng dấu phẩy thập phân; ví dụ: 2,5 kg</p>
+              <p class="field-feedback" data-subfeedback="weight" aria-live="polite"><span class="field-status-icon" aria-hidden="true"></span><span class="field-feedback-text"></span></p>
+            </div>
+            <fieldset class="item-field dimensions-field">
+              <legend>Kích thước mỗi kiện (cm)</legend>
+              <div class="dimensions-row">
+                <label><span>Dài</span><input data-dimension="length" type="number" min="0" step="any" inputmode="decimal" placeholder="Dài"></label>
+                <span class="times" aria-hidden="true">×</span>
+                <label><span>Rộng</span><input data-dimension="width" type="number" min="0" step="any" inputmode="decimal" placeholder="Rộng"></label>
+                <span class="times" aria-hidden="true">×</span>
+                <label><span>Cao</span><input data-dimension="height" type="number" min="0" step="any" inputmode="decimal" placeholder="Cao"></label>
+              </div>
+              <p class="field-feedback" data-subfeedback="dimensions" aria-live="polite"><span class="field-status-icon" aria-hidden="true"></span><span class="field-feedback-text"></span></p>
+            </fieldset>
+          </article>
+        </template>
+        <button id="add-item" class="button button-secondary add-item" type="button">＋ Thêm hàng hóa</button>
+        <p id="item-limit" class="example limit-note">Tối đa 20 mặt hàng trong bản thử nghiệm.</p>
+        <p id="feedback-items" class="field-feedback" data-feedback-for="items" aria-live="polite"><span class="field-status-icon" aria-hidden="true"></span><span class="field-feedback-text"></span></p>
+      </section>
+
+      <section class="form-section" aria-labelledby="time-heading">
+        <h2 id="time-heading"><span>4</span> Thời gian giao nhận <b>*</b></h2>
+        <label class="sr-only" for="deliveryTime">Thời gian giao nhận</label>
+        <input id="deliveryTime" name="deliveryTime" type="text" maxlength="300" placeholder="Nhập thời gian mong muốn">
+        <p class="example">Ví dụ: Chiều mai, khoảng 14h</p>
+        <p id="feedback-deliveryTime" class="field-feedback" data-feedback-for="deliveryTime" aria-live="polite"><span class="field-status-icon" aria-hidden="true"></span><span class="field-feedback-text"></span></p>
+      </section>
+
+      <section class="form-section notes-section" aria-labelledby="notes-heading">
+        <h2 id="notes-heading">Ghi chú thêm <span class="optional">(không bắt buộc)</span></h2>
+        <label class="sr-only" for="notes">Ghi chú thêm</label>
+        <textarea id="notes" name="notes" rows="3" maxlength="1000" placeholder="Hàng dễ vỡ, cần giao trước 17h"></textarea>
+        <p id="feedback-notes" class="field-feedback" data-feedback-for="notes" aria-live="polite"><span class="field-status-icon" aria-hidden="true"></span><span class="field-feedback-text"></span></p>
+      </section>
+
+      <div id="form-result" class="form-result" role="status" aria-live="polite" hidden></div>
+      <button id="submit-button" class="button button-primary submit-button" type="submit">Gửi yêu cầu</button>
+      <p class="trial-note">Bản thử nghiệm: chỉ kiểm tra thông tin, chưa tạo đơn hàng hoặc gửi yêu cầu đến nhân viên.</p>
+    </form>
+  </main>
+</body>
+</html>

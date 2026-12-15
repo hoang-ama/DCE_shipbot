@@ -6,7 +6,7 @@ import { pricingState } from '../pricing/state';
 import { supplierState } from './state';
 import { buildDispatchFormMessage } from '../../chatbot/agents/dispatchAgent';
 import { orderToFormData } from '../../orchestrator/stateMachine';
-import { dispatchMessageToPartner } from '../../orchestrator/coordinator';
+import { dispatchMessageToPartner } from '../../chatbot/conversation/orchestrator';
 
 export async function notifyDceOps(orderData: {
   id?: string;

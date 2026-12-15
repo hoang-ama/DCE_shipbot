@@ -449,7 +449,10 @@ export const CrmModal: React.FC<CrmModalProps> = ({
                     </button>
 
                     {/* Action: Nạp đơn vào Waybill */}
-                    {selectedCustomer.shipping_info && (
+                    {selectedCustomer.shipping_info?.expressBasic === true && (
+                      <p className="max-w-xs text-[11px] text-violet-700">Đơn Express Basic được xem trong workspace Chat Zalo thật, không nạp vào phiếu vận đơn cũ.</p>
+                    )}
+                    {selectedCustomer.shipping_info && selectedCustomer.shipping_info.expressBasic !== true && (
                       <button
                         onClick={() => {
                           if (onLoadOrderToWaybill) {
@@ -612,7 +615,7 @@ export const CrmModal: React.FC<CrmModalProps> = ({
                               </span>
                             ) : (
                               <span className="font-semibold text-blue-700 flex items-center gap-1">
-                                <Bot className="w-3 h-3" /> ShipBot AI{m.ai_trace?.source === 'rule' ? ' · Rule-based' : m.ai_trace?.source === 'qwen' ? ' · Qwen trích xuất' : m.ai_trace?.source === 'gemini' ? ' · Gemini' : ''}
+                                <Bot className="w-3 h-3" /> ShipBot AI{m.ai_trace?.source === 'rule' ? ' · Rule-based' : m.ai_trace?.source === 'gemini' ? ' · Gemini' : ''}
                               </span>
                             )}
                             <span>&bull;</span>

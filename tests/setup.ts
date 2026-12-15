@@ -7,6 +7,4 @@ process.env.ZALO_OA_ACCESS_TOKEN = '';
 process.env.ZALO_REFRESH_TOKEN = '';
 runtime.zalo.live = false;
 runtime.zalo.tokenMode = 'disabled';
-runtime.zalo.refresh = false;
-runtime.zalo.idleFollowUp = false;
 runtime.supplier.enabled = false;

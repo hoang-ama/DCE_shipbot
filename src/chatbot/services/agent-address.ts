@@ -1,4 +1,5 @@
-import { parseGoogleMapsLocation } from '../../shared/data/vnAdministrative';
+import { extractGoogleMapsMetadata, parseGoogleMapsLocation } from '../../shared/data/vnAdministrative';
+import { expandMapsUrl } from '../../shared/data/googleMapsLinks';
 import { cleanAddressText } from '../extraction/express';
 import { addressRefines, norm, provinceOf, resolveAddressForDraft } from '../validation/field-check';
 import { normalizeAddress } from './address';
@@ -24,41 +25,8 @@ export type AgentAddressResolution = {
   enrichmentTrace?: AITraceStep[];
 };
 
-const allowedMapHost = (host: string) => ['maps.app.goo.gl', 'goo.gl', 'maps.google.com', 'www.google.com', 'www.google.com.vn', 'maps.google.com.vn', 'google.com', 'google.com.vn'].includes(host);
 const wardPattern = /(?:^|[\s,])(?:phường|xã|thị trấn|p\.|x\.)\s+[\p{L}\d]/iu;
 const safeAddressInput = (raw: string) => cleanAddressText(raw).replace(/^\s*(?:địa chỉ|điểm lấy|điểm giao|pickup|destination)\s*[:：-]\s*/iu, '').trim();
-
-async function expandMapsUrl(raw: string): Promise<{ url: URL; followed: string[] } | null> {
-  const match = raw.match(/https:\/\/[^\s<>()[\]]+/iu);
-  if (!match) return null;
-  let url: URL;
-  try { url = new URL(match[0].replace(/[),.!?]+$/u, '')); } catch { return null; }
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || !allowedMapHost(url.hostname) || !(/maps/i.test(url.pathname) || url.hostname.startsWith('maps.'))) return null;
-  const followed = [url.href];
-  if (parseGoogleMapsLocation(url.href)) return { url, followed };
-  if (!['maps.app.goo.gl', 'goo.gl'].includes(url.hostname)) return { url, followed };
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2500);
-  try {
-    for (let i = 0; i < 3; i++) {
-      let response = await fetch(url.href, { method: 'HEAD', redirect: 'manual', signal: controller.signal });
-      // Some Google short-link hosts do not implement HEAD; retry with a tiny GET.
-      if (!response.headers.get('location') && [405, 501].includes(response.status)) {
-        response = await fetch(url.href, { method: 'GET', headers: { range: 'bytes=0-0' }, redirect: 'manual', signal: controller.signal });
-      }
-      const location = response.headers.get('location');
-      try { await response.body?.cancel(); } catch { /* no response body is needed */ }
-      if (!location) break;
-      const next = new URL(location, url);
-      if (next.protocol !== 'https:' || next.username || next.password || next.port || !allowedMapHost(next.hostname)) break;
-      url = next;
-      followed.push(url.href);
-      if (parseGoogleMapsLocation(url.href)) break;
-    }
-  } catch { /* use the final URL seen so far, or ask the customer to clarify */ }
-  finally { clearTimeout(timer); }
-  return { url, followed };
-}
 
 /** Resolve an address selected by the Gemini tool. Do not require its normalized value to occur verbatim in customer text. */
 export async function resolveAgentAddress(rawInput: string, side: AgentAddressSide): Promise<AgentAddressResolution> {
@@ -69,7 +37,14 @@ export async function resolveAgentAddress(rawInput: string, side: AgentAddressSi
   const isUrl = /https?:\/\//iu.test(rawAddress);
   const maps = isUrl ? await expandMapsUrl(rawAddress) : null;
   if (isUrl && !maps) return base({ status: 'INVALID', reason: 'MAPS_URL_NOT_ALLOWLISTED' });
-  const mapsResolution = maps ? { lookup: 'DCE local Maps parser and address data', followedUrls: maps.followed, finalUrl: maps.url.href, parserMatched: Boolean(parseGoogleMapsLocation(maps.url.href)) } : undefined;
+  const mapsMetadata = maps ? extractGoogleMapsMetadata(maps.url.href) : undefined;
+  const mapsResolution = maps ? {
+    lookup: 'DCE local Maps parser and address data',
+    followedUrls: maps.followed,
+    finalUrl: maps.url.href,
+    parserMatched: Boolean(parseGoogleMapsLocation(maps.url.href) || mapsMetadata?.placeName),
+    ...(mapsMetadata ? { metadata: mapsMetadata } : {}),
+  } : undefined;
   const mapsInput = maps?.url.href || rawAddress;
   const parsed = parseGoogleMapsLocation(mapsInput);
   if (parsed?.address) {

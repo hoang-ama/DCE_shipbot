@@ -382,8 +382,13 @@ export function calculateDCExpressPriceFromShippingInfo(
   const actualWeightKg = parseWeightKg(shippingInfo);
   const { l, w, h } = parseDimensionsCm(shippingInfo);
 
-  const volumetricWeightRoadKg = l > 0 && w > 0 && h > 0 ? Math.round(((l * w * h) / 5000) * 10) / 10 : 0;
-  const volumetricWeightAirKg = l > 0 && w > 0 && h > 0 ? Math.round(((l * w * h) / 6000) * 10) / 10 : 0;
+  const suppliedTotalVolume = shippingInfo?.cargo?.totalVolumeCm3;
+  const totalVolumeCm3 = typeof suppliedTotalVolume === 'number'
+    && Number.isFinite(suppliedTotalVolume) && suppliedTotalVolume > 0
+    ? suppliedTotalVolume
+    : l > 0 && w > 0 && h > 0 ? l * w * h : 0;
+  const volumetricWeightRoadKg = totalVolumeCm3 > 0 ? Math.round((totalVolumeCm3 / 5000) * 10) / 10 : 0;
+  const volumetricWeightAirKg = totalVolumeCm3 > 0 ? Math.round((totalVolumeCm3 / 6000) * 10) / 10 : 0;
 
   // Nhận diện phụ phí từ ghi chú hoặc thời gian
   const surcharges: SurchargeItem[] = [];

@@ -1,3 +1,4 @@
+import { sendCustomerQuote, sendOpsQuoteAck } from '../zalo/messaging/notifications/pricing';
 import {
   calculateDCExpressPriceFromShippingInfo,
   DEFAULT_STANDARD_ROUTES,
@@ -8,29 +9,12 @@ import { OrderRecordDB, inMemoryOrders } from '../booking/state';
 import { findOrderByTrackingCodeOrSuffix } from '../booking/service';
 import { supplierState } from '../supplier/state';
 import { databaseState } from '../../database/connection';
-import { sendZaloOAReply } from '../zalo/sender';
 import { recordCrmInteraction } from '../customer/service';
-import { zaloUserSessions } from '../conversation/state';
-import { saveSessionsCache } from '../conversation/service';
+import { zaloUserSessions } from '../../chatbot/conversation/state';
+import { saveSessionsCache } from '../../chatbot/conversation/service';
 import { logZaloEvent } from '../zalo/events';
 
-export function parseVietnameseMoney(raw: string): number {
-  const s = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
-  if (!s) return 0;
-  const trMatch = s.match(/^(\d+(?:[.,]\d+)?)tr(?:iệu)?$/i);
-  if (trMatch) {
-    return Math.round(parseFloat(trMatch[1].replace(',', '.')) * 1000000);
-  }
-  const kMatch = s.match(/^(\d+(?:[.,]\d+)?)k$/i);
-  if (kMatch) {
-    return Math.round(parseFloat(kMatch[1].replace(',', '.')) * 1000);
-  }
-  const digits = s.replace(/[^\d]/g, '');
-  if (!digits) return 0;
-  const num = parseInt(digits, 10);
-  // Nếu nhập số nhỏ như "450" hiểu là 450.000đ
-  return num > 0 && num < 5000 ? num * 1000 : num;
-}
+export { parseVietnameseMoney } from './money';
 
 export async function applyOrderQuote(params: {
   codeOrSuffix: string;
@@ -118,7 +102,7 @@ export async function applyOrderQuote(params: {
 -----------------------------
 👉 Anh/chị vui lòng nhắn "Đồng ý" hoặc "Chốt đơn" để bên em lên lệnh lấy hàng và gửi thông tin thanh toán nhé ạ!`;
 
-    customerNotified = await sendZaloOAReply(targetCustomerId, customerMsg);
+    customerNotified = await sendCustomerQuote(targetCustomerId, customerMsg);
     if (customerNotified) {
       await recordCrmInteraction(targetCustomerId, 'bot', customerMsg, order.shippingInfo, 'Báo Giá Từ Điều Phối');
       const sess = zaloUserSessions.get(targetCustomerId);
@@ -132,7 +116,7 @@ export async function applyOrderQuote(params: {
   // Gửi xác nhận lại cho DCE Ops
   if (supplierState.dceOpsUserId) {
     const opsAck = `✅ Đã cập nhật báo giá đơn ${order.trackingCode} (${quotedBy}):\n- Giá gốc: ${formatVnd(baseCostVnd)}\n- Giá báo khách: ${formatVnd(customerQuoteVnd)}${customerNotified ? '\n📲 Đã tự động gửi báo giá tới Zalo khách hàng!' : ''}`;
-    sendZaloOAReply(supplierState.dceOpsUserId, opsAck).catch(() => {});
+    sendOpsQuoteAck(supplierState.dceOpsUserId, opsAck).catch(() => {});
   }
 
   logZaloEvent('outgoing_reply', `Cập nhật báo giá đơn ${order.trackingCode}: ${formatVnd(customerQuoteVnd)} (Gốc: ${formatVnd(baseCostVnd)})`, {

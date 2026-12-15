@@ -1,10 +1,10 @@
 import { liveZalo } from "../../config/env";
-import { tokenState } from './state';
+import { getPortalAccessToken } from './portal-token-provider';
 
 export async function fetchZaloUserProfile(userId: string): Promise<{ display_name?: string; avatar?: string; phone?: string } | null> {
   if (!liveZalo) return null;
-  const token = tokenState.currentZaloAccessToken || process.env.ZALO_OA_ACCESS_TOKEN || '';
-  if (!token) return null;
+  let token: string;
+  try { token = await getPortalAccessToken(); } catch { return null; }
 
   try {
     const res = await fetch(`https://openapi.zalo.me/v2.0/oa/getprofile?data=${encodeURIComponent(JSON.stringify({ user_id: userId }))}`, {

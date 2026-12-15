@@ -1,4 +1,4 @@
-import { GROUP_MENU,GROUP_LABELS,SUBS,SERVICE_LABELS,subMenu,type MainVertical,type SubVertical } from '../../shared/service-menu';
+import { GROUP_MENU,GROUP_CHOICES,GROUP_LABELS,SUBS,SERVICE_LABELS,subMenu,type MainVertical,type SubVertical } from '../../shared/service-menu';
 import { SUPPORT_MESSAGE } from '../../shared/support-message';
 import { baseInfo } from '../validation/field-check';
 import { callGemini,Type,type ModelCall } from './gemini-client';
@@ -8,7 +8,6 @@ import { safeDetail, errorDetail } from '../chains/trace';
 import type { AITrace,AITraceStep,AITraceSource } from '../../shared/types';
 import { evaluateCompleteness } from '../extraction/express';
 import { chatbotAI } from '../../config/chatbot-ai';
-import { callPassengerQwen, parsePassengerQwenJson } from '../../../chatbot/passenger-transport/qwen-client';
 import { supplierState } from '../../modules/supplier/state';
 const groups=Object.keys(GROUP_LABELS) as MainVertical[];
 const setups={ride:rideSetup,rent:rentSetup,truck:truckSetup,tour:tourSetup};
@@ -16,17 +15,6 @@ const fold=(s:string)=>s.toLocaleLowerCase('vi').normalize('NFD').replace(/[\u03
 const norm=(s:string)=>fold(s);
 const chooseGroup=(m:string):MainVertical|undefined=>{const t=norm(m);if(/^(?:1|chuyen nguoi|cho nguoi|dat xe|thue xe|di xe)$/u.test(t)||/\b(?:chuyen nguoi|cho nguoi|dat xe theo chuyen|thue xe theo lich trinh)\b/u.test(t))return 'chuyen_nguoi';if(/^(?:2|chuyen hang|gui hang|van chuyen hang|cho hang)$/u.test(t)||/\b(?:chuyen hang|gui hang|van chuyen hang|cho hang)\b/u.test(t))return 'chuyen_hang';if(/^(?:3|du lich|tour|khach san)$/u.test(t)||/\b(?:du lich|tour|khach san)\b/u.test(t))return 'du_lich';return undefined;};
 const chooseSub=(m:string,g:MainVertical):SubVertical|undefined=>{const t=norm(m);const n=Number(t);if(Number.isInteger(n)&&n>=1&&n<=SUBS[g].length)return SUBS[g][n-1];if(g==='chuyen_nguoi'){if(/\b(?:ride|dat xe theo chuyen|xe theo chuyen|theo chuyen|mot chuyen|1 chuyen)\b/u.test(t))return 'ride';if(/\b(?:rental|thue xe|thue theo lich trinh|lich trinh|thue xe theo ngay)\b/u.test(t))return 'rent';}if(g==='chuyen_hang'){if(/\b(?:express|chuyen phat nhanh|gui hang nhanh|giao hang nhanh)\b/u.test(t))return 'express';if(/\b(?:truck|thue xe tai|xe tai|chuyen do|chuyen nha)\b/u.test(t))return 'truck';}if(g==='du_lich'&&/\b(?:tour|khach san|dat tour|dat khach san)\b/u.test(t))return 'tour';};
-async function classifySelectionWithQwen(message:string,group?:MainVertical,history:any[]=[],timeoutMs=60_000):Promise<{group?:MainVertical;service?:SubVertical;model?:string;elapsedMs?:number}> {
- const system='Phân loại một câu trả lời cho menu dịch vụ Đi Chung. Nếu đang hỏi nhóm: mainVertical là chuyen_nguoi, chuyen_hang, du_lich. Nếu đã có nhóm, chỉ chọn subVertical thuộc nhóm: chuyen_nguoi => ride/rent; chuyen_hang => express/truck; du_lich => tour. Nếu câu không chọn rõ, trả unknown. Chỉ trả JSON {"mainVertical":"...","subVertical":"..."}; không trả lời người dùng.';
- const result=await callPassengerQwen(system,{message,selectedGroup:group||'unknown',recentHistory:history.slice(-2).map(x=>({role:x.role||x.sender,content:x.content||x.text||''}))},100,timeoutMs);
- const value=parsePassengerQwenJson(result.text);
- const validGroups:MainVertical[]=['chuyen_nguoi','chuyen_hang','du_lich'];
- const validServices:SubVertical[]=['ride','rent','express','truck','tour'];
- const foundGroup=validGroups.includes(value?.mainVertical)?value.mainVertical as MainVertical:undefined;
- const foundService=validServices.includes(value?.subVertical)?value.subVertical as SubVertical:undefined;
- if(group&&foundService&&!SUBS[group].includes(foundService))return {};
- return {group:group||foundGroup,service:foundService,model:result.model,elapsedMs:result.elapsedMs};
-}
 async function classifySelectionWithGemini(message:string,group:MainVertical|undefined,history:any[],call:ModelCall){
  const schema={type:Type.OBJECT,required:['mainVertical','subVertical'],properties:{mainVertical:{type:Type.STRING,enum:['chuyen_nguoi','chuyen_hang','du_lich','unknown']},subVertical:{type:Type.STRING,enum:['ride','rent','express','truck','tour','unknown']}}};
  const system='Phân loại lựa chọn dịch vụ của khách. Nhóm hợp lệ: chuyen_nguoi, chuyen_hang, du_lich. Dịch vụ con: chuyen_nguoi gồm ride/rent; chuyen_hang gồm express/truck; du_lich gồm tour. Nếu đang có nhóm đã chọn thì chỉ phân loại dịch vụ con trong nhóm đó. Nếu khách chỉ chào hỏi, hỏi thông tin, hoặc không chọn rõ thì trả unknown. Không tự chọn thay khách. Chỉ trả JSON.';
@@ -39,7 +27,7 @@ async function classifySelectionWithGemini(message:string,group:MainVertical|und
 }
 const initialQuestion:Record<SubVertical,string>={ride:'Anh/chị muốn đón xe ở đâu ạ?',rent:'Anh/chị muốn đón xe tại đâu ạ?',express:'Anh/chị cho em xin địa chỉ hoặc điểm lấy hàng cụ thể nhé.',truck:'Anh/chị muốn lấy hàng tại địa chỉ nào ạ?',tour:'Anh/chị đang quan tâm tour hoặc khách sạn ở đâu ạ?'};
 const legacyShipment=(i:any)=>Boolean(i.sender?.address||i.receiver?.address||i.cargo?.name||i.deliveryTime||i.isConfirmed||i.trackingCode);
-type RouteOptions={debug?:boolean;call?:ModelCall;channel?:'web'|'zalo';qwenDeadlineAt?:number;consecutiveSpamCount?:number};
+type RouteOptions={debug?:boolean;call?:ModelCall;channel?:'web'|'zalo';consecutiveSpamCount?:number};
 const vietnameseWords=new Set('anh chi em toi minh ban muon gui hang lay giao don dia chi diem o dau nao gi giay ho so thu phuong quan duong tinh thanh pho hn hcm ha noi ngay mai hom nay luc bao nhieu so dien thoai xin cho giup voi duoc khong ko co la cua tu den tai ve nhe nha da'.split(' '));
 const needsZaloLanguageNormalization=(message:string,history:any[])=>{
  const input=/\p{L}/u.test(message)?message:[...history].reverse().find((item:any)=>['user','customer'].includes(String(item?.role||item?.sender||'').toLowerCase())&&/\p{L}/u.test(String(item?.content||item?.text||'')))?.content||message;
@@ -96,12 +84,12 @@ async function routeConversationCore(message:string,history:any[]=[],current:any
  const trace=(s:AITraceStep)=>steps.push({...s,detail:s.detail?safeDetail(s.detail):undefined});
  function done(reply:string,shippingInfo:any,quickReplies:string[]=[],source:AITraceSource='rule',reason='SERVICE_ROUTER'){
   // The model used for extraction is not necessarily the author of the customer-facing reply.
-  // Prefer the explicit output node so Qwen extraction does not mislabel a rule-generated question.
-  const answerSource: AITraceSource = steps.some((step) => step.node === 'rule_reply') ? 'rule' : source;
+  // Prefer the explicit output node so model extraction does not mislabel a rule-generated question.
+  const answerSource: AITraceSource = source === 'rule_fallback' ? source : steps.some((step) => step.node === 'rule_reply') ? 'rule' : source;
   trace({node:'final',status:'ok',reason:'FINAL_RESPONSE',detail:{reply,shippingInfo}});const aiTrace:AITrace={source:answerSource,reason,elapsedMs:Date.now()-start,steps};if(chatbotAI.logRoutes)console.info(`[AI ROUTE] service=${shippingInfo.subVertical||'selection'} source=${answerSource} reason=${reason} elapsed_ms=${aiTrace.elapsedMs}`);return {reply,shippingInfo,quickReplies,aiTrace};}
  const cleanMenu=(g?:MainVertical)=>({...baseInfo({}),mainVertical:g,subVertical:undefined,completionRate:0,isComplete:false,isConfirmed:false,missingFields:[],missingKeys:[],nextAction:g?'SELECT_SERVICE':'SELECT_GROUP',nextQuestion:g?subMenu(g):GROUP_MENU});
  const supportMenu=()=>({...cleanMenu(),needsStaff:true,nextAction:'NEEDS_STAFF'});
- const selectMenu=(g?:MainVertical)=>done(g?subMenu(g):GROUP_MENU,cleanMenu(g),[]);
+ const selectMenu=(g?:MainVertical)=>done(g?subMenu(g):GROUP_MENU,cleanMenu(g),g?[]:GROUP_CHOICES);
  const isResetCommand=/^(?:đổi dịch vụ|chọn lại dịch vụ|menu|tạo đơn mới|đơn mới|reset)$/iu.test(message);
  const isMenuGreeting=/^(?:chao(?: ban| em| anh| chi)?|xin chao|hi|hello|alo)$/u.test(norm(message));
  const zaloExpressOnly=options.channel==='zalo';
@@ -138,39 +126,18 @@ async function routeConversationCore(message:string,history:any[]=[],current:any
   let source:AITraceSource='rule';
   if ((!group && !selectedGroup) || (group && !selectedSub)) {
     if (message.trim().length >= 4 && !isMenuGreeting) {
-      try {
-        const classified=await classifySelectionWithQwen(message,group,history,Math.max(1,Math.min(chatbotAI.qwen.timeoutMs,(options.qwenDeadlineAt||Date.now()+chatbotAI.qwen.timeoutMs)-Date.now())));
-        if(!group&&classified.group)selectedGroup=classified.group;
-        if(group&&classified.service)selectedSub=classified.service;
-        else if(!group&&classified.service){selectedSub=classified.service;selectedGroup=classified.group||(['ride','rent'].includes(classified.service)?'chuyen_nguoi':['express','truck'].includes(classified.service)?'chuyen_hang':'du_lich');}
-        if(selectedGroup||selectedSub){source='qwen';trace({node:'service_router_qwen',status:'ok',reason:'QWEN_MENU_CLASSIFIED',elapsedMs:classified.elapsedMs,detail:{input:message,selectedGroup,selectedSub,model:classified.model}});}
-        else {
-          trace({node:'service_router_qwen',status:'skip',reason:'NO_MENU_CHOICE',detail:{input:message}});
-          const geminiStarted=Date.now();
-          try{
-            const fallback=await classifySelectionWithGemini(message,group,history,call);
-            if(!group&&fallback.group)selectedGroup=fallback.group;
-            if(group&&fallback.service)selectedSub=fallback.service;
-            if(!group&&fallback.service){selectedSub=fallback.service;selectedGroup=fallback.group||(['ride','rent'].includes(fallback.service)?'chuyen_nguoi':['express','truck'].includes(fallback.service)?'chuyen_hang':'du_lich');}
-            trace({node:'service_router_gemini',status:'ok',reason:selectedGroup||selectedSub?'GEMINI_MENU_CLASSIFIED':'NO_MENU_CHOICE',elapsedMs:Date.now()-geminiStarted,detail:{input:message,selectedGroup,selectedSub,...fallback.detail}});
-            if(selectedGroup||selectedSub)source='gemini';
-          }catch(error){trace({node:'service_router_gemini',status:'error',reason:'GEMINI_MENU_CLASSIFICATION_FAILED',detail:errorDetail(error)});return done(SUPPORT_MESSAGE,supportMenu(),[],'rule_fallback','AI_FALLBACK_FAILED');}
-        }
-      } catch(error) {
-        trace({node:'service_router_qwen',status:'error',reason:'QWEN_MENU_CLASSIFICATION_FAILED',detail:errorDetail(error)});
-        const geminiStarted=Date.now();
-        try{
+      const geminiStarted=Date.now();
+      try{
           const fallback=await classifySelectionWithGemini(message,group,history,call);
           if(!group&&fallback.group)selectedGroup=fallback.group;
           if(group&&fallback.service)selectedSub=fallback.service;
           if(!group&&fallback.service){selectedSub=fallback.service;selectedGroup=fallback.group||(['ride','rent'].includes(fallback.service)?'chuyen_nguoi':['express','truck'].includes(fallback.service)?'chuyen_hang':'du_lich');}
           trace({node:'service_router_gemini',status:'ok',reason:selectedGroup||selectedSub?'GEMINI_MENU_CLASSIFIED':'NO_MENU_CHOICE',elapsedMs:Date.now()-geminiStarted,detail:{input:message,selectedGroup,selectedSub,...fallback.detail}});
           if(selectedGroup||selectedSub)source='gemini';
-        }catch(geminiError){trace({node:'service_router_gemini',status:'error',reason:'GEMINI_MENU_CLASSIFICATION_FAILED',detail:errorDetail(geminiError)});return done(SUPPORT_MESSAGE,supportMenu(),[],'rule_fallback','AI_FALLBACK_FAILED');}
-      }
+      }catch(geminiError){trace({node:'service_router_gemini',status:'error',reason:'GEMINI_MENU_CLASSIFICATION_FAILED',detail:errorDetail(geminiError)});return done(SUPPORT_MESSAGE,supportMenu(),[],'rule_fallback','AI_FALLBACK_FAILED');}
     }
   }
-  if(!group&&!selectedGroup){trace({node:'service_router',status:'ok',reason:'SELECT_GROUP',detail:{selectedGroup}});return done(GROUP_MENU,cleanMenu(),[],source,'SELECT_GROUP');}
+  if(!group&&!selectedGroup){trace({node:'service_router',status:'ok',reason:'SELECT_GROUP',detail:{selectedGroup}});return done(GROUP_MENU,cleanMenu(),GROUP_CHOICES,source,'SELECT_GROUP');}
   if(!group&&selectedGroup&&!selectedSub){trace({node:'service_router',status:'ok',reason:'GROUP_SELECTED',detail:{selectedGroup}});return done(subMenu(selectedGroup),cleanMenu(selectedGroup),[],source,'GROUP_SELECTED');}
   if(group&&!selectedSub)return selectMenu(group);
   if(!group&&selectedGroup)group=selectedGroup;
@@ -186,12 +153,11 @@ async function routeConversationCore(message:string,history:any[]=[],current:any
   return {...paused,suppressed:true};
  }
  let result:any;
- const qwenTimeoutMs=Math.max(1,Math.min(chatbotAI.qwen.timeoutMs,(options.qwenDeadlineAt||Date.now()+chatbotAI.qwen.timeoutMs)-Date.now()));
- if(service==='express')result=await expressStep(message,history,current,call,trace,qwenTimeoutMs,!zaloExpressOnly,options.consecutiveSpamCount||0);
- else if(service==='ride')result=await rideStep(message,history,current,call,trace,qwenTimeoutMs);
- else if(service==='rent')result=await rentStep(message,history,current,call,trace,qwenTimeoutMs);
- else if(service==='truck')result=await truckStep(message,history,current,call,trace,qwenTimeoutMs);
- else result=await tourStep(message,history,current,call,trace,qwenTimeoutMs);
+ if(service==='express')result=await expressStep(message,history,current,call,trace,options.consecutiveSpamCount||0);
+ else if(service==='ride')result=await rideStep(message,history,current,call,trace);
+ else if(service==='rent')result=await rentStep(message,history,current,call,trace);
+ else if(service==='truck')result=await truckStep(message,history,current,call,trace);
+ else result=await tourStep(message,history,current,call,trace);
  const source=steps.some(t=>t.node==='address_enrichment'&&t.reason==='DCE_GEMINI_INFERRED')?'gemini':result.source;
  let reply=String(result.reply||'');
  // Keep unsupported Express replies actionable in both the real Zalo route and

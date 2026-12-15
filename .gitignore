@@ -4,8 +4,9 @@ dist/
 coverage/
 .DS_Store
 *.log
-!.env.example
 .env
+.env.*
+!.env.example
 .zalo_token.json
 .zalo_sessions.json
 .zalo_test_send_unlocks.json
@@ -17,3 +18,21 @@ REF. DOC/
 # Local editor and Express playground session artifacts
 *.swp
 .express_agent_sessions.json
+
+# Call Monitoring private runtime files
+call-monitoring-service/.env
+call-monitoring-service/.env.*
+!call-monitoring-service/.env.example
+call-monitoring-service/runtime/*
+!call-monitoring-service/runtime/.gitkeep
+!call-monitoring-service/runtime/service.env.example
+call-monitoring-service/secrets/**
+!call-monitoring-service/secrets/**/.gitkeep
+call-monitoring-service/data/*
+call-monitoring-service/data/zbs-runtime-state.json
+call-monitoring-service/data/zbs-runtime-state.json.tmp
+!call-monitoring-service/data/.gitkeep
+call-monitoring-service/logs/*
+!call-monitoring-service/logs/.gitkeep
+call-monitoring-service/node_modules/**
+call-monitoring-service/.git/**

@@ -4,25 +4,20 @@ services:
     container_name: dce-shipbot-db
     restart: unless-stopped
     command: ["postgres", "-p", "2732"]
-
     ports:
       - "${POSTGRES_PORT:-2732}:2732"
-
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-shipbot}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shipbot_secret}
       POSTGRES_DB: ${POSTGRES_DB:-shipbot_db}
       PGPORT: 2732
-
     volumes:
       - pg_data:/var/lib/postgresql/data
-
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -p 2732 -U ${POSTGRES_USER:-shipbot} -d ${POSTGRES_DB:-shipbot_db}"]
       interval: 10s
       timeout: 5s
       retries: 5
-
     networks:
       default: {}
 
@@ -31,89 +26,97 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-
     container_name: dce-shipbot-app
     restart: unless-stopped
-
     depends_on:
       postgres:
         condition: service_healthy
-      qwen:
-        condition: service_healthy
-
     ports:
       - "${PORT:-2700}:2700"
-
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       PORT: 2700
-      APP_URL: ${APP_URL:-http://localhost:2700}
-
-      # Database
-      DATABASE_URL: postgresql://${POSTGRES_USER:-shipbot}:${POSTGRES_PASSWORD:-shipbot_secret}@postgres:2732/${POSTGRES_DB:-shipbot_db}
-
-      # Gemini
+      HOST: 0.0.0.0
+      APP_URL: ${APP_URL:?APP_URL must be configured}
+      ADMIN_PASSCODE: ${ADMIN_PASSCODE:?ADMIN_PASSCODE must be configured}
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-shipbot}:${POSTGRES_PASSWORD:-shipbot_secret}@postgres:2732/${POSTGRES_DB:-shipbot_db}"
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-
-      # Zalo OA
       ZALO_APP_ID: ${ZALO_APP_ID:-}
       ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}
-      ZALO_OA_ACCESS_TOKEN: ${ZALO_OA_ACCESS_TOKEN:-}
-      ZALO_REFRESH_TOKEN: ${ZALO_REFRESH_TOKEN:-}
-
-      # Webhook forwarding
-      ZALO_WEBHOOK_FORWARD_URL: ${ZALO_WEBHOOK_FORWARD_URL:-}
-      ZALO_WEBHOOK_RELAY_SECRET: ${ZALO_WEBHOOK_RELAY_SECRET:-}
       ZALO_OA_SECRET_KEY: ${ZALO_OA_SECRET_KEY:-}
-
-      # Qwen
-      # Compatibility alias for older app builds.
-      QWEN_LOCAL_URL: ${QWEN_LOCAL_URL:-http://qwen:8765}
-      QWEN_VPS_URL: ${QWEN_VPS_URL:-http://qwen:8765}
-      QWEN_VPS_TOKEN: ${QWEN_VPS_TOKEN:-}
-      QWEN_DESKTOP_URL: ${QWEN_DESKTOP_URL:-}
-      QWEN_DESKTOP_TOKEN: ${QWEN_DESKTOP_TOKEN:-}
-
+      ZALO_WEBHOOK_SIGNATURE_SECRET: ${ZALO_WEBHOOK_SIGNATURE_SECRET:-}
+      ZALO_TOKEN_OWNER: ${ZALO_TOKEN_OWNER:-false}
+      ZALO_WEBHOOK_RELAY_ONLY: "false"
+      ZALO_WEBHOOK_RELAY_SECRET: ${ZALO_WEBHOOK_RELAY_SECRET:-}
+      ZALO_WEBHOOK_FORWARD_URL: ${ZALO_WEBHOOK_FORWARD_URL:-}
+      ZALO_WEBHOOK_FORWARD_ENABLED: ${ZALO_WEBHOOK_FORWARD_ENABLED:-false}
+      ZALO_TOKEN_CACHE_FILE: /app/token-data/.zalo_token.json
+      CALL_MONITORING_AMI_HOST: ${CALL_MONITORING_AMI_HOST:-call-monitoring-ami-tunnel}
+      CALL_MONITORING_AMI_PORT: ${CALL_MONITORING_AMI_PORT:-5041}
+      CALL_MONITORING_AMI_TUNNEL_AUTO_START: ${CALL_MONITORING_AMI_TUNNEL_AUTO_START:-false}
+      CALL_MONITORING_AMI_ENABLED: ${CALL_MONITORING_AMI_ENABLED:-false}
+      CALL_MONITORING_ZBS_SEND_ENABLED: ${CALL_MONITORING_ZBS_SEND_ENABLED:-false}
+      CALL_MONITORING_AUTO_LEAD_ENABLED: ${CALL_MONITORING_AUTO_LEAD_ENABLED:-false}
+      CALL_MONITORING_DCHUB_SNAPSHOT_ENABLED: ${CALL_MONITORING_DCHUB_SNAPSHOT_ENABLED:-false}
+      CALL_MONITORING_TOKEN_ADMIN_ENABLED: ${CALL_MONITORING_TOKEN_ADMIN_ENABLED:-false}
+      ZBS_TOKEN_MODE: sms_service
+      LEAD_LEDGER_FILE: /app/data/lead-ledger.jsonl
+      SEND_LEDGER_FILE: /app/data/send-ledger.jsonl
+      ZBS_TOKEN_CACHE_FILE: /app/data/zbs-tokens.json
+      CALL_MONITORING_LOGS_DIR: /app/logs
+    volumes:
+      - shipbot_token_data:/app/token-data
+      - ./call-monitoring-service/.env:/app/call-monitoring-service/.env:ro
+      - ./call-monitoring-service/runtime/service.env:/app/call-monitoring-service/runtime/service.env:ro
+      - ./call-monitoring-service/data:/app/data
+      - ./call-monitoring-service/logs:/app/logs
     networks:
       default: {}
       dce-webhook-relay: {}
 
-  qwen:
+  call-monitoring-pbx-prepare:
+    profiles: ["call-monitoring-admin"]
     build:
-      context: ./chatbot/passenger-transport/llm
-      dockerfile: Dockerfile
-
-    container_name: dce-shipbot-qwen
-    restart: unless-stopped
-
-    environment:
-      QWEN_MODEL_ID: ${QWEN_MODEL_ID:-Qwen/Qwen3-0.6B}
-      QWEN_HOST: 0.0.0.0
-      QWEN_PORT: 8765
-      QWEN_API_TOKEN: ${QWEN_VPS_TOKEN:-}
-      HF_HOME: /data/huggingface
-
+      context: ./call-monitoring-service
+      dockerfile: Dockerfile.ssh
+    image: dce-shipbot-call-monitoring-ssh:local
+    env_file:
+      - path: ./call-monitoring-service/.env
+        required: false
     volumes:
-      - qwen_cache:/data/huggingface
+      - ./call-monitoring-service/secrets/ssh:/ssh:ro
+      - ./call-monitoring-service/scripts/pbx-prepare.sh:/scripts/pbx-prepare.sh:ro
+    entrypoint: ["/bin/bash", "/scripts/pbx-prepare.sh"]
+    restart: "no"
 
+  call-monitoring-ami-tunnel:
+    profiles: ["call-monitoring"]
+    image: dce-shipbot-call-monitoring-ssh:local
+    build:
+      context: ./call-monitoring-service
+      dockerfile: Dockerfile.ssh
+    env_file:
+      - path: ./call-monitoring-service/.env
+        required: false
+    volumes:
+      - ./call-monitoring-service/secrets/ssh:/ssh:ro
+      - ./call-monitoring-service/scripts/ami-tunnel-docker.sh:/scripts/ami-tunnel-docker.sh:ro
+    entrypoint: ["/bin/bash", "/scripts/ami-tunnel-docker.sh"]
+    restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import json,urllib.request; data=json.load(urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=5)); raise SystemExit(0 if data.get('ready') else 1)"]
-      interval: 15s
-      timeout: 7s
-      start_period: 20m
-      retries: 5
-
-    networks:
-      default: {}
+      test: ["CMD-SHELL", "nc -w 3 127.0.0.1 5041 </dev/null | grep -q 'Asterisk Call Manager/'"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
 
 volumes:
   pg_data:
-  qwen_cache:
+  shipbot_token_data:
 
 networks:
   default:
     driver: bridge
-
   dce-webhook-relay:
     external: true
     name: dce-webhook-relay

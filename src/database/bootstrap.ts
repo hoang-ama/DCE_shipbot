@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT_DIR } from '../config/paths';
-import { liveZalo, setZaloLive, tokenMode } from "../config/env";
+import { liveZalo, setZaloLive } from "../config/env";
 import {
   calculateDCExpressPriceFromShippingInfo,
   DEFAULT_STANDARD_ROUTES,
@@ -9,20 +9,24 @@ import {
   formatVnd,
 } from '../modules/pricing/engine';
 import { databaseState } from './connection';
-import { tokenState } from '../modules/zalo/state';
-import { zaloUserSessions } from '../modules/conversation/state';
+import { zaloUserSessions } from '../chatbot/conversation/state';
 import { inMemoryCustomers, inMemoryMessages } from '../modules/customer/state';
 import { inMemoryOrders } from '../modules/booking/state';
 import { supplierState } from '../modules/supplier/state';
 import { paymentState } from '../modules/payment/state';
 import { asteriskState, inMemoryCallLogs } from '../modules/asterisk/state';
 import { pricingState } from '../modules/pricing/state';
+import { tokenState } from '../modules/zalo/state';
+import { migrateLegacyOpsAccounts } from '../modules/supplier/ops-registration';
+import { migrateLegacySupplierAccounts } from '../modules/supplier/supplier-registration';
 
 export async function initDatabaseAndRestore() {
   if (!databaseState.dbPool) return;
   try {
     await databaseState.dbPool.query(fs.readFileSync(path.join(ROOT_DIR, 'src/database/migrations/001_express.sql'), 'utf8'));
     console.log('[Database] PostgreSQL tables (auth, sessions, CRM, shipping_orders) initialized successfully.');
+    await migrateLegacyOpsAccounts({ database: databaseState, supplier: supplierState });
+    await migrateLegacySupplierAccounts({ database: databaseState, supplier: supplierState });
 
     // Restore the operator-controlled Zalo live flag before loading tokens.
     const liveSetting = await databaseState.dbPool.query(`SELECT value FROM bot_settings WHERE key = 'zalo_live' LIMIT 1`);
@@ -37,38 +41,50 @@ export async function initDatabaseAndRestore() {
       );
     }
 
-    // 1. Restore tokens from PostgreSQL
-    if (tokenMode === "local_owner") {
-    const tokenRes = await databaseState.dbPool.query(`SELECT access_token, refresh_token, updated_at FROM zalo_auth WHERE id = 'default' LIMIT 1`);
-    if (tokenRes.rows.length > 0) {
-      const row = tokenRes.rows[0];
-      if (row.access_token) tokenState.currentZaloAccessToken = row.access_token;
-      if (row.refresh_token) tokenState.currentZaloRefreshToken = row.refresh_token;
-      if (row.updated_at) tokenState.lastTokenRefreshTimestamp = new Date(row.updated_at).getTime();
-      console.log('[Database] Successfully restored active Zalo tokens from PostgreSQL!');
-    } else if (tokenState.currentZaloAccessToken || process.env.ZALO_OA_ACCESS_TOKEN) {
-      // First boot with new DB: Seed DB with the current active token!
-      const initialAccess = tokenState.currentZaloAccessToken || process.env.ZALO_OA_ACCESS_TOKEN || '';
-      const initialRefresh = tokenState.currentZaloRefreshToken || process.env.ZALO_REFRESH_TOKEN || '';
-      await databaseState.dbPool.query(`
-        INSERT INTO zalo_auth (id, access_token, refresh_token, updated_at)
-        VALUES ('default', $1, $2, NOW())
-        ON CONFLICT (id) DO NOTHING;
-      `, [initialAccess, initialRefresh]);
-      console.log('[Database] Seeded initial Zalo tokens into PostgreSQL from environment.');
+    // Restore one coherent Access/Refresh token pair from the same DB row.
+    // The file recovery cache is compared later and may be newer.
+    try {
+      const tokenResult = await databaseState.dbPool.query(
+        `SELECT access_token, refresh_token, updated_at FROM zalo_auth WHERE id = 'default' LIMIT 1`
+      );
+      const saved = tokenResult.rows[0];
+      const updatedAt = saved?.updated_at ? new Date(saved.updated_at).getTime() : NaN;
+      if (typeof saved?.access_token === 'string' && saved.access_token &&
+          typeof saved?.refresh_token === 'string' && saved.refresh_token &&
+          Number.isFinite(updatedAt) && updatedAt > tokenState.lastTokenRefreshTimestamp) {
+        tokenState.currentZaloAccessToken = saved.access_token;
+        tokenState.currentZaloRefreshToken = saved.refresh_token;
+        tokenState.lastTokenRefreshTimestamp = updatedAt;
+        tokenState.syncMetadata = null;
+      }
+    } catch {
+      console.warn('[Database] Không khôi phục được Zalo Token.');
     }
 
-    }
-
-    // 2. Restore active sessions from PostgreSQL (skip sessions expired past 24h fixed window)
-    const { CHAT_SESSION_TTL_MS } = await import('../modules/conversation/state');
-    const { isSessionExpired24h } = await import('../modules/conversation/service');
+    // 1. Restore active sessions from PostgreSQL (skip sessions expired past 24h fixed window)
+    const { CHAT_SESSION_TTL_MS } = await import('../chatbot/conversation/state');
+    const { isSessionExpired24h } = await import('../chatbot/conversation/service');
     const nowRestore = Date.now();
     const sessRes = await databaseState.dbPool.query(`SELECT user_id, session_data FROM zalo_sessions`);
     for (const r of sessRes.rows) {
-      const sd = r.session_data || {};
+      const sd = r.session_data && typeof r.session_data === 'object' ? r.session_data : {};
       if (!isSessionExpired24h(sd, nowRestore)) {
-        zaloUserSessions.set(r.user_id, sd);
+        // Legacy Shipbot sessions share the core history/currentInfo shape. Normalize
+        // missing conversation-control fields, but leave Express Basic flow absent
+        // so no quote or shipping confirmation is inferred during migration.
+        const compatible = {
+          ...sd,
+          history: Array.isArray(sd.history) ? sd.history : [],
+          currentInfo: sd.currentInfo && typeof sd.currentInfo === 'object' ? sd.currentInfo : {},
+          lastActive: Number.isFinite(sd.lastActive) ? sd.lastActive : nowRestore,
+          consecutiveSpamCount: Number.isFinite(sd.consecutiveSpamCount) ? sd.consecutiveSpamCount : 0,
+          customerMessageCount: Number.isFinite(sd.customerMessageCount) ? sd.customerMessageCount : 0,
+          isPaused: Boolean(sd.isPaused),
+          pauseReason: typeof sd.pauseReason === 'string' ? sd.pauseReason : null,
+          pausedAt: typeof sd.pausedAt === 'string' ? sd.pausedAt : null,
+          processedCustomerMessageIds: Array.isArray(sd.processedCustomerMessageIds) ? sd.processedCustomerMessageIds : [],
+        };
+        zaloUserSessions.set(r.user_id, compatible as any);
       }
     }
     if (sessRes.rows.length > 0) {
@@ -158,17 +174,15 @@ export async function initDatabaseAndRestore() {
 
     // 6. Restore DCE Ops, Default Supplier, Payment Bank & Asterisk ZNS Configuration from PostgreSQL
     try {
-      const settingsRes = await databaseState.dbPool.query(`SELECT key, value FROM bot_settings WHERE key IN ('dce_ops_phone', 'dce_ops_user_id', 'default_supplier_name', 'default_supplier_phone', 'default_supplier_user_id', 'payment_bank_id', 'payment_account_no', 'payment_account_name', 'zalo_zns_template_id')`);
+      const settingsRes = await databaseState.dbPool.query(`SELECT key, value FROM bot_settings WHERE key IN ('dce_ops_phone', 'default_supplier_name', 'default_supplier_phone', 'payment_bank_id', 'payment_account_no', 'payment_account_name', 'zalo_zns_template_id')`);
       const settingsMap = new Map<string, string>();
       for (const row of settingsRes.rows) {
         settingsMap.set(row.key, row.value ?? '');
       }
 
       if (settingsMap.has('dce_ops_phone')) supplierState.dceOpsPhone = settingsMap.get('dce_ops_phone') || '';
-      if (settingsMap.has('dce_ops_user_id')) supplierState.dceOpsUserId = settingsMap.get('dce_ops_user_id') || '';
       if (settingsMap.has('default_supplier_name')) supplierState.defaultSupplierName = settingsMap.get('default_supplier_name') || '';
       if (settingsMap.has('default_supplier_phone')) supplierState.defaultSupplierPhone = settingsMap.get('default_supplier_phone') || '';
-      if (settingsMap.has('default_supplier_user_id')) supplierState.defaultSupplierUserId = settingsMap.get('default_supplier_user_id') || '';
       if (settingsMap.get('payment_bank_id')) paymentState.paymentBankId = settingsMap.get('payment_bank_id')!;
       if (settingsMap.get('payment_account_no')) paymentState.paymentAccountNo = settingsMap.get('payment_account_no')!;
       if (settingsMap.get('payment_account_name')) paymentState.paymentAccountName = settingsMap.get('payment_account_name')!;
@@ -187,24 +201,6 @@ export async function initDatabaseAndRestore() {
           status: r.status,
           createdAt: r.created_at ? new Date(r.created_at).toLocaleString('vi-VN') : '',
         });
-      }
-
-      if (!supplierState.dceOpsUserId && supplierState.dceOpsPhone) {
-        const tailOps = supplierState.dceOpsPhone.replace(/\D/g, '').slice(-9);
-        const phoneMatch = await databaseState.dbPool.query(`SELECT user_id FROM crm_customers WHERE phone LIKE $1 ORDER BY last_interaction DESC LIMIT 1`, [`%${tailOps}%`]);
-        if (phoneMatch.rows.length > 0 && phoneMatch.rows[0].user_id) {
-          supplierState.dceOpsUserId = phoneMatch.rows[0].user_id;
-          console.log(`[Database] Auto-linked DCE Ops Zalo User ID from customer phone match: ${supplierState.dceOpsUserId}`);
-        }
-      }
-
-      if (!supplierState.defaultSupplierUserId && supplierState.defaultSupplierPhone) {
-        const tailSup = supplierState.defaultSupplierPhone.replace(/\D/g, '').slice(-9);
-        const supMatch = await databaseState.dbPool.query(`SELECT user_id FROM crm_customers WHERE phone LIKE $1 ORDER BY last_interaction DESC LIMIT 1`, [`%${tailSup}%`]);
-        if (supMatch.rows.length > 0 && supMatch.rows[0].user_id) {
-          supplierState.defaultSupplierUserId = supMatch.rows[0].user_id;
-          console.log(`[Database] Auto-linked Default Supplier Zalo User ID from customer phone match: ${supplierState.defaultSupplierUserId}`);
-        }
       }
 
       console.log(`[Database] Routing Config: Ops=${supplierState.dceOpsPhone} (linked=${!!supplierState.dceOpsUserId}), Supplier=${supplierState.defaultSupplierName} (${supplierState.defaultSupplierPhone}, linked=${!!supplierState.defaultSupplierUserId})`);

@@ -33,7 +33,7 @@ export function fastPath(message: string, history: any[], info: any): ChatResult
 }
 
 // Preserve the original confirmation/payment semantics; difficult changes and support
-// go straight to the existing Gemini workflow, not a new booking inferred by Qwen.
+// go straight to the existing Gemini workflow, not a new booking inferred from a rule guess.
 export function requiresLegacy(message: string, info: any): boolean {
   const text = normalizeMessage(message);
   return Boolean(info?.isComplete || info?.isConfirmed || info?.trackingCode ||

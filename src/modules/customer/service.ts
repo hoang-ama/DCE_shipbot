@@ -4,8 +4,8 @@ import { databaseState } from '../../database/connection';
 import { inMemoryOrders } from '../booking/state';
 import { saveShippingOrder } from '../booking/service';
 import { generateTrackingCode } from '../../chatbot/extraction/express';
-import { zaloUserSessions } from '../conversation/state';
-import { generateChatSessionId } from '../conversation/service';
+import { zaloUserSessions } from '../../chatbot/conversation/state';
+import { generateChatSessionId } from '../../chatbot/conversation/service';
 
 export async function recordCrmInteraction(
   userId: string,

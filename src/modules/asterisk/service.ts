@@ -1,5 +1,5 @@
 import { liveZalo } from "../../config/env";
-import { tokenState } from '../zalo/state';
+import { getPortalAccessToken } from '../zalo/portal-token-provider';
 import { asteriskState } from './state';
 
 export const recentAsteriskCallTimestamps = new Map<string, number>();
@@ -18,9 +18,11 @@ export function normalizeVietnamPhone(raw: string): { local0: string; intl84: st
 
 export async function sendZaloZnsGreeting(intl84Phone: string, callId: string): Promise<{ success: boolean; error?: string }> {
   if (!liveZalo) return { success: false, error: "Zalo live disabled" };
-  const token = tokenState.currentZaloAccessToken || process.env.ZALO_OA_ACCESS_TOKEN || '';
-  if (!token || !asteriskState.zaloZnsTemplateId) {
-    return { success: false, error: 'Chưa cấu hình ZALO_ZNS_TEMPLATE_ID hoặc Access Token' };
+  let token: string;
+  try { token = await getPortalAccessToken(); }
+  catch (error: any) { return { success: false, error: error?.message || 'ZALO_ACCESS_TOKEN_UNAVAILABLE' }; }
+  if (!asteriskState.zaloZnsTemplateId) {
+    return { success: false, error: 'Chưa cấu hình ZALO_ZNS_TEMPLATE_ID' };
   }
   try {
     const res = await fetch('https://business.openapi.zalo.me/message/template', {

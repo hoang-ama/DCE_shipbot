@@ -1,9 +1,9 @@
+import { sendCustomerDispatch, sendOpsDispatch, sendSupplierDispatch } from '../zalo/messaging/notifications/payment';
 import { supplierEnabled } from "../../config/env";
 import { OrderRecordDB, inMemoryOrders } from '../booking/state';
 import { findOrderByTrackingCodeOrSuffix } from '../booking/service';
 import { databaseState } from '../../database/connection';
 import { generateDispatchOrderText } from '../supplier/format';
-import { sendZaloOAReply } from '../zalo/sender';
 import { recordCrmInteraction } from '../customer/service';
 import { supplierState } from '../supplier/state';
 import { logZaloEvent } from '../zalo/events';
@@ -12,16 +12,21 @@ export async function completeOrderPaymentAndDispatch(params: {
   codeOrSuffix: string;
   method: 'vietqr' | 'cod';
   paymentRef?: string;
+  shouldContinue?: () => Promise<boolean>;
 }): Promise<{
   success: boolean;
   order?: OrderRecordDB;
   dispatchText?: string;
   error?: string;
 }> {
-  const order = await findOrderByTrackingCodeOrSuffix(params.codeOrSuffix);
-  if (!order) {
+  const foundOrder = await findOrderByTrackingCodeOrSuffix(params.codeOrSuffix);
+  if (!foundOrder) {
     return { success: false, error: `Không tìm thấy đơn hàng ${params.codeOrSuffix}` };
   }
+  if (params.shouldContinue && !await params.shouldContinue()) {
+    return { success: false, error: 'HUMAN_PAUSE_SUPERSEDED' };
+  }
+  const order = { ...foundOrder };
 
   const isPaid = params.method === 'vietqr';
   order.status = 'dispatched';
@@ -29,9 +34,6 @@ export async function completeOrderPaymentAndDispatch(params: {
   order.paymentStatus = isPaid ? 'paid' : 'cod_pending';
   order.paidAt = isPaid ? new Date().toISOString() : undefined;
   order.paymentRef = params.paymentRef || (isPaid ? `VQR-${Date.now().toString().slice(-6)}` : undefined);
-
-  const idx = inMemoryOrders.findIndex((o) => o.id === order.id);
-  if (idx >= 0) inMemoryOrders[idx] = order;
 
   if (databaseState.dbPool) {
     try {
@@ -50,6 +52,13 @@ export async function completeOrderPaymentAndDispatch(params: {
     }
   }
 
+  if (params.shouldContinue && !await params.shouldContinue()) {
+    return { success: false, order, error: 'HUMAN_PAUSE_SUPERSEDED' };
+  }
+
+  const idx = inMemoryOrders.findIndex((o) => o.id === order.id);
+  if (idx >= 0) inMemoryOrders[idx] = order;
+
   const dispatchText = generateDispatchOrderText(order);
 
   // 1. Gửi cho Khách hàng (nếu có zaloUserId)
@@ -57,7 +66,7 @@ export async function completeOrderPaymentAndDispatch(params: {
     order.zaloUserId ||
     (order.id.startsWith('zalo-ord-') ? order.id.split('-')[2] : undefined);
   if (targetCustomerId) {
-    sendZaloOAReply(targetCustomerId, dispatchText)
+    sendCustomerDispatch(targetCustomerId, dispatchText)
       .then((ok) => {
         if (ok) recordCrmInteraction(targetCustomerId, 'bot', dispatchText, order.shippingInfo, 'Lệnh Điều Phối Lấy Hàng');
       })
@@ -66,12 +75,12 @@ export async function completeOrderPaymentAndDispatch(params: {
 
   // 2. Gửi cho DCE Ops
   if (supplierEnabled && supplierState.dceOpsUserId) {
-    sendZaloOAReply(supplierState.dceOpsUserId, dispatchText).catch(() => {});
+    sendOpsDispatch(supplierState.dceOpsUserId, dispatchText).catch(() => {});
   }
 
   // 3. Gửi cho Nhà cung cấp mặc định (Dichung Express)
   if (supplierEnabled && supplierState.defaultSupplierUserId && supplierState.defaultSupplierUserId !== supplierState.dceOpsUserId) {
-    sendZaloOAReply(supplierState.defaultSupplierUserId, dispatchText).catch(() => {});
+    sendSupplierDispatch(supplierState.defaultSupplierUserId, dispatchText).catch(() => {});
   }
 
   logZaloEvent('outgoing_reply', `Phát hành Lệnh Điều Phối đơn ${order.trackingCode} (${isPaid ? 'Đã TT VietQR' : 'COD'})`, {

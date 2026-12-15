@@ -1,12 +1,12 @@
+import { sendCallGreeting, sendCallOpsNotice } from '../zalo/messaging/notifications/asterisk';
 import express, { Request, Response } from 'express';
 import { Router } from 'express';
 import { ASTERISK_WEBHOOK_SECRET, AsteriskCallLog, asteriskState, inMemoryCallLogs } from './state';
 import { normalizeVietnamPhone, recentAsteriskCallTimestamps, sendZaloZnsGreeting } from './service';
 import { inMemoryCustomers } from '../customer/state';
 import { databaseState } from '../../database/connection';
-import { zaloUserSessions } from '../conversation/state';
-import { ensureActiveChatSession, saveSessionsCache } from '../conversation/service';
-import { sendZaloOAReply } from '../zalo/sender';
+import { zaloUserSessions } from '../../chatbot/conversation/state';
+import { ensureActiveChatSession, saveSessionsCache } from '../../chatbot/conversation/service';
 import { recordCrmInteraction } from '../customer/service';
 import { supplierState } from '../supplier/state';
 import { logZaloEvent } from '../zalo/events';
@@ -93,7 +93,7 @@ router.post('/api/asterisk/incoming-call', async (req: Request, res: Response) =
         callSession.lastBotMessageAt = nowMs;
         saveSessionsCache();
 
-        const sent = await sendZaloOAReply(matchedUserId, greetingText);
+        const sent = await sendCallGreeting(matchedUserId, greetingText);
         if (sent) {
           channelUsed = 'zalo_oa_cs';
           status = 'sent_greeting_oa';
@@ -118,7 +118,7 @@ router.post('/api/asterisk/incoming-call', async (req: Request, res: Response) =
     } else {
       // Chưa có ZNS Template -> Nhắc DCE Ops chủ động liên hệ qua Zalo
       if (supplierState.dceOpsUserId) {
-        sendZaloOAReply(
+        sendCallOpsNotice(
           supplierState.dceOpsUserId,
           `📞 [CUỘC GỌI TỔNG ĐÀI ASTERISK MỚI]\n- SĐT khách gọi: ${local0}\n- Khách chưa từng nhắn Zalo OA & chưa cấu hình ZNS Template.\n👉 Bấm mở Zalo khách ngay: https://zalo.me/${local0}`
         ).catch(() => {});

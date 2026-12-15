@@ -1,9 +1,9 @@
 import type { AppState, OrderFormData } from '../playground/types';
 import * as nlp from '../playground/service';
-import { askCustomerQuoteClarificationWithQwen } from '../agents/closingAgent';
+import { askCustomerQuoteClarificationWithGemini } from '../agents/closingAgent';
 import { parseBaseQuoteAmountVnd } from '../agents/dispatchAgent';
 export type Role = 'customer' | 'DCE' | 'CSDT';
-export interface DispatchState { state: AppState; form: OrderFormData; partner?: 'DCE' | 'CSDT'; followUp?: boolean; quotePriceVnd?: number; negotiationUsed?: boolean; postQuoteMode?: 'classify' | 'qwen_clarification' | 'gemini_takeover'; history?: Array<{ role: string; content: string }>; }
+export interface DispatchState { state: AppState; form: OrderFormData; partner?: 'DCE' | 'CSDT'; followUp?: boolean; quotePriceVnd?: number; negotiationUsed?: boolean; postQuoteMode?: 'classify' | 'gemini_clarification' | 'gemini_takeover'; history?: Array<{ role: string; content: string }>; }
 export interface DispatchMessage { to: Role; text: string; }
 export function newDispatch(): DispatchState {
   return { state: 'COLLECTING_INFO', form: { dia_chi_lay_hang:null, dia_chi_giao_hang:null, thong_tin_hang:null, thoi_gian_giao_nhan:null, thong_tin_bo_sung:'', missing_fields:[], is_form_complete:false }, postQuoteMode: 'classify', history: [] };
@@ -44,8 +44,8 @@ export async function dispatchStep(previous: DispatchState, from: Role, text: st
         }
         if(r.decision==='ACCEPT'){emit(partner,r.message_to_partner || 'Khách xác nhận báo giá.');emit('customer','Anh/chị cho em xin số điện thoại người nhận hàng ạ.');session.state='COLLECTING_RECIPIENT_PHONE';session.followUp=false;}
         else if(r.decision==='DECLINE'){emit('customer',r.reply_to_customer);session.state='CUSTOMER_DECLINED';session.followUp=false;}
-        else if(session.postQuoteMode!=='qwen_clarification'&&session.postQuoteMode!=='gemini_takeover'){
-          try { const clarification=await askCustomerQuoteClarificationWithQwen({message:text,quotePartner:partner,form,history:session.history});emit('customer',clarification.reply);session.postQuoteMode='qwen_clarification'; }
+        else if(session.postQuoteMode!=='gemini_clarification'&&session.postQuoteMode!=='gemini_takeover'){
+          try { const clarification=await askCustomerQuoteClarificationWithGemini({message:text,quotePartner:partner,form,history:session.history});emit('customer',clarification.reply);session.postQuoteMode='gemini_clarification'; }
           catch { const takeover=await nlp.customerQuoteResponse({message:text,quotePartner:partner,form,history:session.history,forceGemini:true});emit('customer',takeover.reply_to_customer||'Dạ em đã ghi nhận câu hỏi. Em sẽ nhờ nhân viên kiểm tra và phản hồi anh/chị ạ.');session.postQuoteMode='gemini_takeover'; }
         } else { const takeover=session.postQuoteMode==='gemini_takeover'?r:await nlp.customerQuoteResponse({message:text,quotePartner:partner,form,history:session.history,forceGemini:true});emit('customer',takeover.reply_to_customer||'Dạ em đã ghi nhận câu hỏi. Em sẽ nhờ nhân viên kiểm tra và phản hồi anh/chị ạ.');session.postQuoteMode='gemini_takeover'; }
         break;

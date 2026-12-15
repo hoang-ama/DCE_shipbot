@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080c13">
+  <title>Call Monitor · Operations Console</title>
+  <link rel="stylesheet" href="/call-monitoring/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="/call-monitoring/" aria-label="Call Monitor tổng quan">
+        <span class="brand-mark">CM</span>
+        <span><strong>Call Monitor</strong><small>OPERATIONS CONSOLE</small></span>
+      </a>
+      <div class="sidebar-label">KHÔNG GIAN LÀM VIỆC</div>
+      <nav class="tool-nav" aria-label="Thanh công cụ">
+        <button type="button" class="nav-item active" data-view-target="overview" aria-current="page"><span class="nav-icon">◫</span><span>Tổng quan</span><span class="nav-arrow">›</span></button>
+        <button type="button" class="nav-item" data-view-target="logs"><span class="nav-icon">▤</span><span>Nhật ký cuộc gọi</span><span class="nav-arrow">›</span></button>
+        <button type="button" class="nav-item" data-view-target="tokens"><span class="nav-icon">⌑</span><span>Quản trị Zalo OA</span><span class="nav-arrow">›</span></button>
+        <button type="button" class="nav-item" data-view-target="snapshot"><span class="nav-icon">◷</span><span>DC Hub snapshot</span><span class="nav-arrow">›</span></button>
+      </nav>
+      <div class="sidebar-bottom"><span class="local-indicator"></span><div><strong>Local dashboard</strong><small>Chỉ mở trên máy local</small></div></div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <a class="call-monitoring-back" href="/">← Quay lại màn hình chính</a>
+        <div><p class="eyebrow">CALL OPERATIONS</p><h1 id="pageTitle">Tổng quan</h1><p id="pageDescription" class="page-description">Theo dõi Asterisk AMI, lead và trạng thái gửi ZBS.</p></div>
+      </header>
+
+      <section class="view-page active" data-view-page="overview">
+        <div class="section-heading"><div><h2>Tình trạng hệ thống</h2><p>Trạng thái dịch vụ và số liệu phiên hiện tại</p></div><span class="section-tag">REAL-TIME</span></div>
+        <section class="status-grid" aria-label="Trạng thái dịch vụ">
+          <article class="status-card"><span class="status-card-icon blue">AMI</span><div><label>Kết nối AMI</label><strong id="ami">Đang tải…</strong></div><span id="amiStatusDot" class="status-indicator unverified"></span></article>
+          <article class="status-card zbs-health-card"><span class="status-card-icon violet">ZBS</span><div class="zbs-health-copy"><label>ZBS Status</label><strong id="zbsHealthState">Đang tải…</strong><small>Kiểm tra gần nhất: <span id="zbsCheckedAt">—</span></small><small>Kiểm tra tiếp theo: <span id="zbsNextCheckAt">—</span></small><small>Hạn mức còn lại: <span id="zbsQuota">—</span></small><small>Template: <span id="zbsTemplateStatus">—</span></small><small>SMS Service: <span id="zbsGatewayCheck">—</span></small><small>Gửi thành công gần nhất: <span id="zbsLastSuccessAt">—</span></small><small id="zbsHealthReason">—</small><small title="Đã kiểm tra kết nối SMS Service, hạn mức và Template. Chưa xác minh trực tiếp token đang được Portal sử dụng hoặc kết quả gửi tới từng người nhận.">Phạm vi: kiểm tra Gateway, quota và Template; không xác minh trực tiếp token Portal hoặc người nhận.</small><button id="zbsCheckNow" class="zbs-check-button" type="button">Kiểm tra ngay</button></div><span id="zbsHealthDot" class="status-indicator unverified"></span></article>
+          <article class="status-card zbs-status-card"><span class="status-card-icon violet">ZBS</span><div class="zbs-status-copy"><label>Chế độ gửi ZBS</label><strong id="mode">—</strong><small id="zbsToggleFeedback" role="status" aria-live="polite"></small></div><button id="zbsToggle" class="zbs-toggle" type="button" role="switch" aria-checked="false" aria-label="Bật hoặc tắt gửi ZBS" disabled><span class="zbs-toggle-knob"></span></button></article>
+          <article class="status-card"><span class="status-card-icon teal">LEAD</span><div><label>Chế độ AutoLead</label><strong id="leadMode">—</strong></div><span class="status-indicator"></span></article>
+        </section>
+        <div class="section-heading compact-heading"><div><h2>Chỉ số cuộc gọi</h2><p>Số liệu cộng dồn trong phiên đang chạy</p></div><span class="hotline-pill">Hotline <strong id="hotline">—</strong></span></div>
+        <section class="metric-grid" aria-label="Chỉ số cuộc gọi">
+          <article class="metric-card"><label>Cuộc gọi đến</label><strong id="incoming">0</strong><small>Tổng số cuộc gọi</small></article>
+          <article class="metric-card"><label>Đã bắt máy</label><strong id="answered">0</strong><small>Được tiếp nhận</small></article>
+          <article class="metric-card"><label>Cuộc gọi nhỡ</label><strong id="missed">0</strong><small>Cần xử lý tiếp</small></article>
+          <article class="metric-card"><label>ZBS được chấp nhận</label><strong id="sent">0</strong><small>SMS API đã nhận</small></article>
+          <article class="metric-card"><label>Lỗi / chưa rõ</label><strong id="failed">0</strong><small>Kết quả gửi ZBS</small></article>
+          <article class="metric-card"><label>DRY RUN / trùng</label><strong id="dry">0 / 0</strong><small>Chưa gửi / bỏ qua trùng</small></article>
+        </section>
+        <section class="panel lead-panel">
+          <div class="panel-heading"><div><h2>Express Lead · 24 giờ</h2><p>Lead mới, được tái sử dụng hoặc cần đối soát</p></div><span class="panel-icon">↗</span></div>
+          <div class="lead-metrics"><div><span>Lead mới</span><strong id="leadCreated">0</strong></div><div><span>Lead tái sử dụng</span><strong id="leadReused">0</strong></div><div><span>Lead cần đối soát</span><strong id="leadBlocked">0</strong></div></div>
+        </section>
+        <section class="panel">
+          <div class="panel-heading"><div><h2>Tình trạng xử lý gần nhất</h2><p>Thông tin vận hành gần đây của pipeline</p></div></div>
+          <dl class="detail-list"><dt>Phân loại cuộc gọi</dt><dd id="decision">—</dd><dt>Kết quả ZBS</dt><dd id="lastzbs">—</dd><dt>Kết quả Lead</dt><dd id="lastlead">—</dd><dt>AMI lỗi gần nhất</dt><dd id="amierror">—</dd><dt>AMI đang theo dõi</dt><dd id="active">—</dd></dl>
+        </section>
+      </section>
+
+      <section class="view-page" data-view-page="logs" hidden>
+        <section class="panel log-panel">
+          <div class="panel-heading log-heading"><div><p class="eyebrow">SESSION ACTIVITY</p><h2>Nhật ký cuộc gọi</h2><p>Sự kiện mới nhất được hiển thị trước.</p></div><span class="count-pill"><strong id="eventCount">0</strong> sự kiện</span></div>
+          <div class="table-wrap log-table-wrap"><table class="log-table"><thead><tr><th>Thời gian</th><th>Loại sự kiện</th><th>Nội dung nhật ký</th></tr></thead><tbody id="events"><tr><td colspan="3" class="empty-row">Đang chờ sự kiện…</td></tr></tbody></table></div>
+        </section>
+      </section>
+
+      <section class="view-page" data-view-page="tokens" hidden>
+        <section class="panel token-panel" id="tokenPanel">
+          <div class="panel-heading"><div><p class="eyebrow">PRODUCTION SETTINGS</p><h2>Quản trị Zalo OA</h2><p>Cập nhật token một lần cho Test Bot và Portal.</p></div><span class="panel-icon key-icon">⌑</span></div>
+          <div class="notice"><strong>Lưu ý production</strong><p>Cặp Access Token và Refresh Token được lưu vào Test Bot theo cơ chế local cache/PostgreSQL, đồng thời gửi tới Portal qua SMS Service tại <code>/api/sms/v1/zalo/add_token</code>.</p></div>
+          <p class="warning"><strong>Cảnh báo:</strong> Ghi đè token production có thể làm gián đoạn gửi tin. Chỉ nhập cặp Access + Refresh Token mới hợp lệ.</p>
+          <dl class="detail-list token-status"><dt>Trạng thái quản trị</dt><dd id="adminStatus">Đang tải…</dd><dt>SMS API · kiểm tra mỗi 10 phút</dt><dd id="gatewayStatus">Đang tải…</dd><dt>Refresh OAuth</dt><dd>Test Bot sở hữu cơ chế refresh; scheduler đang khóa cho tới khi xác nhận SMS Service không còn refresh cùng OA/App.</dd><dt>Lần cập nhật qua giao diện</dt><dd id="adminLastUpdate">—</dd></dl>
+          <form id="tokenForm" autocomplete="off">
+            <div class="form-grid">
+              <label>OA ID <input id="oaId" inputmode="numeric" pattern="[0-9]{15,22}" required autocomplete="off"></label>
+              <label>Tên OA <input id="oaName" maxlength="120" autocomplete="off" placeholder="Dịch vụ hàng hóa Đi Chung"></label>
+              <label>Access Token mới <textarea id="accessToken" rows="2" required autocomplete="off" spellcheck="false"></textarea></label>
+              <label>Refresh Token mới <textarea id="refreshToken" rows="2" required autocomplete="off" spellcheck="false"></textarea></label>
+            </div>
+            <label class="confirm"><input id="tokenConfirm" type="checkbox" required> Tôi xác nhận đang thay token trên production và hiểu việc ghi đè có thể làm gián đoạn ZBS.</label>
+            <button id="tokenSubmit" class="primary-button" type="submit">Cập nhật Access + Refresh Token</button><p id="tokenFeedback" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+      </section>
+
+      <section class="view-page" data-view-page="snapshot" hidden>
+        <section class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">OPTIONAL · READ ONLY</p><h2>DC Hub snapshot</h2><p>Module độc lập, không dùng snapshot để gửi ZBS.</p></div><span class="panel-icon">◷</span></div>
+          <div class="snapshot-summary"><div><span>Trạng thái</span><strong id="dchubStatus">—</strong></div><div><span>Bản ghi</span><strong id="dchubRecords">—</strong></div></div>
+          <div class="table-wrap"><table class="data-table"><thead><tr><th>STT</th><th>Số điện thoại</th><th>Thời điểm</th><th>Call ID</th></tr></thead><tbody id="phones"><tr><td colspan="4" class="empty-row">Đang tải…</td></tr></tbody></table></div>
+        </section>
+      </section>
+
+      <footer>Dashboard phục vụ tại 127.0.0.1. Chỉ bật <code>AUTO_LEAD_ENABLED=true</code> và <code>ZBS_SEND_ENABLED=true</code> sau khi kiểm thử. Không hiển thị JWT/Access/Refresh Token. Chỉ cập nhật token qua HTTPS từ dashboard local.</footer>
+    </main>
+  </div>
+  <script src="/call-monitoring/app.js"></script>
+</body>
+</html>

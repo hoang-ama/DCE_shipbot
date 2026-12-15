@@ -10,6 +10,9 @@ export function constantTimeEquals(a: string, b: string): boolean {
 }
 
 export function validateConfiguration() {
+  if (process.env.NODE_ENV === 'production' && !adminPasscode) {
+    console.warn('[Config] ADMIN_PASSCODE is missing. Admin APIs are locked.');
+  }
   if (!['disabled', 'access_only', 'local_owner'].includes(tokenMode)) {
     throw new Error('Unknown runtime.zalo.tokenMode');
   }
@@ -51,6 +54,10 @@ function requiresAdminAuth(pathNormalized: string): boolean {
     pathNormalized.startsWith('/api/config') ||
     pathNormalized === '/api/express-agent/playground' ||
     pathNormalized.startsWith('/api/ops') ||
+    pathNormalized.startsWith('/api/supplier') ||
+    pathNormalized.startsWith('/api/express-basic') ||
+    pathNormalized.startsWith('/api/call-monitoring') ||
+    pathNormalized.startsWith('/call-monitoring/api') ||
     pathNormalized.startsWith('/api/db') ||
     pathNormalized.startsWith('/api/dispatch') ||
     pathNormalized.startsWith('/api/pricing/routes') ||
@@ -83,12 +90,19 @@ export function accessGuard(
 ) {
   const p = req.path.toLowerCase().replace(/\/+$/, '') || '/';
 
-  if (
-    /^\/api\/zalo\/(oauth\/|refresh-now|update-token)/.test(p) &&
-    (!liveZalo || tokenMode !== 'local_owner')
-  ) {
+  const isZaloTokenMutation = /^\/api\/zalo\/(oauth\/|refresh-now|update-token)/.test(p);
+  const isCallMonitoringTokenMutation = p === '/call-monitoring/api/admin/zalo/token';
+  if ((isZaloTokenMutation && (!liveZalo || tokenMode !== 'local_owner')) ||
+      (isCallMonitoringTokenMutation && tokenMode !== 'local_owner')) {
     return res.status(403).json({
       error: 'Token owner actions disabled',
+    });
+  }
+
+  if (requiresAdminAuth(p) && !adminPasscode && process.env.NODE_ENV === 'production') {
+    return res.status(503).json({
+      error: 'ADMIN_AUTH_NOT_CONFIGURED',
+      message: 'API quản trị đang khóa vì chưa cấu hình ADMIN_PASSCODE.',
     });
   }
 

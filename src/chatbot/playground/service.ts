@@ -3,7 +3,7 @@ import {
   extractCustomerForm,
   translateClarification,
   analyzeCustomerQuoteResponse,
-  askCustomerQuoteClarificationWithQwen,
+  askCustomerQuoteClarificationWithGemini,
   extractPhoneNumber,
   extractPaymentParty,
   extractPaymentTime,
@@ -15,7 +15,7 @@ export const customer = (body: any = {}) => extractCustomerForm(body);
 export const staff = (body: any = {}) => analyzeStaffReply(body);
 export const customerClarification = (body: any = {}) => translateClarification(body);
 export const customerQuoteResponse = (body: any = {}) => analyzeCustomerQuoteResponse(body);
-export const customerQuoteClarification = (body: any = {}) => askCustomerQuoteClarificationWithQwen(body);
+export const customerQuoteClarification = (body: any = {}) => askCustomerQuoteClarificationWithGemini(body);
 export const extractPhone = (body: any = {}) => extractPhoneNumber(body);
 export const extractPaymentPartyHandler = (body: any = {}) => extractPaymentParty(body);
 export { extractPaymentParty };

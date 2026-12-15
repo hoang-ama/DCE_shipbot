@@ -2,7 +2,7 @@ import express, { Request, Response } from 'express';
 import { Router } from 'express';
 import { databaseState } from './connection';
 import { inMemoryCustomers, inMemoryMessages } from '../modules/customer/state';
-import { zaloUserSessions } from '../modules/conversation/state';
+import { zaloUserSessions } from '../chatbot/conversation/state';
 import { inMemoryOrders } from '../modules/booking/state';
 
 export const router = Router();

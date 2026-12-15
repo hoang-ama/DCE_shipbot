@@ -6,7 +6,7 @@ import { applyExpressChanges } from '../services/express';
 import { addressIsSameAsOtherSide, normalizeAddressSide, resolveAgentAddress } from '../services/agent-address';
 import { evaluateCompleteness } from '../extraction/express';
 import { SUPPORT_MESSAGE } from '../../shared/support-message';
-import { MAX_CONSECUTIVE_SPAM, PAUSE_SUPPORT_REPLY, type SpamAssessment } from '../../modules/conversation/control';
+import { MAX_CONSECUTIVE_SPAM, PAUSE_SUPPORT_REPLY, type SpamAssessment } from '../conversation/control';
 
 const SYSTEM = `Bạn là tư vấn viên Đi Chung Express. Ưu tiên trả lời đúng câu khách đang hỏi; không ép khách điền form. Chỉ sử dụng thông tin từ tin nhắn khách, draft đã ghi nhận, công cụ và knowledge được cung cấp. Không tự cam kết chính sách, giá, lịch hoặc trạng thái giao dịch khi chưa có kết quả công cụ.
 
@@ -41,7 +41,7 @@ const declarations: any[] = [
   { name: 'handover_to_staff', description: 'Chuyển nhân viên khi thiếu căn cứ, thiếu knowledge hoặc không thể xử lý an toàn.', parametersJsonSchema: { type: 'object', properties: { reason: { type: 'string', minLength: 1, maxLength: 300 }, summary: { type: 'string', minLength: 1, maxLength: 1200 }, requiredSupport: { type: 'string', minLength: 1, maxLength: 500 } }, required: ['reason', 'summary', 'requiredSupport'], additionalProperties: false } },
 ];
 
-type AgentInput = { message: string; history?: any[]; currentInfo?: any; debug?: boolean; consecutiveSpamCount?: number };
+type AgentInput = { message: string; history?: any[]; currentInfo?: any; debug?: boolean; consecutiveSpamCount?: number; shouldContinue?: () => Promise<boolean> };
 const envelope = (status: string, code: string, data: any = {}, issues: any[] = [], retryable = false) => ({ status, code, data, issues, retryable });
 const snapshot = (value: unknown) => JSON.parse(JSON.stringify(value ?? null));
 const traceStatus = (status: string): 'ok' | 'info' | 'error' => status === 'SUCCESS' ? 'ok' : ['INVALID', 'FORBIDDEN', 'ERROR'].includes(status) ? 'error' : 'info';
@@ -54,7 +54,7 @@ const customerHistoryText = (history: any[], currentMessage: string) => {
   return customerMessages.join('\n');
 };
 
-export async function runExpressAgent({ message, history = [], currentInfo = {}, debug = false, consecutiveSpamCount = 0 }: AgentInput) {
+export async function runExpressAgent({ message, history = [], currentInfo = {}, debug = false, consecutiveSpamCount = 0, shouldContinue }: AgentInput) {
   let info = snapshot(currentInfo || {}) || {};
   const customerEvidence = customerHistoryText(history, message);
   const contents: any[] = [
@@ -69,10 +69,13 @@ export async function runExpressAgent({ message, history = [], currentInfo = {},
   const spamTrace = (assessment: SpamAssessment) => trace.push({ node: 'spam_detection', status: 'ok', reason: assessment.isSpam ? 'GEMINI_SEMANTIC_SPAM' : 'GEMINI_SEMANTIC_NORMAL', detail: { isSpam: assessment.isSpam, reason: assessment.reason } });
   let handoverContext: any;
   const resolvedAddressEcho: Array<{ side: 'pickup' | 'destination'; address: string }> = [];
+  const superseded = () => ({ reply: '', shippingInfo: info, quickReplies: [], source: 'suppressed', handoverToOps: false, humanPauseSuperseded: true, spamDetection: spamAssessment, aiTrace: { source: 'suppressed', reason: 'HUMAN_PAUSE_SUPERSEDED', steps: trace } });
+  const stillCurrent = async () => !shouldContinue || await shouldContinue();
   if (!geminiState.ai) return { reply: SUPPORT_MESSAGE, shippingInfo: info, quickReplies: [], source: 'error', handoverToOps: true, aiTrace: { source: 'error', reason: 'GEMINI_NO_CLIENT', steps: [] } };
 
   try {
     for (let round = 0; round < maxRounds; round++) {
+      if (!await stillCurrent()) return superseded();
       const requestConfig: any = { systemInstruction: SYSTEM, temperature: 0.2, abortSignal: AbortSignal.timeout(chatbotAI.gemini.timeoutMs), tools: [{ functionDeclarations: declarations }], toolConfig: { functionCallingConfig: { mode: 'AUTO' } } };
       const requestContents = contents;
       const modelRequestStartedAt = Date.now();
@@ -85,6 +88,7 @@ export async function runExpressAgent({ message, history = [], currentInfo = {},
       let response: any;
       try {
         response = await geminiState.ai.models.generateContent({ model: chatbotAI.gemini.model, contents: requestContents, config: requestConfig });
+        if (!await stillCurrent()) return superseded();
       } catch (error: any) {
         if (debug) trace.push({
           node: 'gemini_response', status: 'error', reason: error?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT' : 'GEMINI_REQUEST_FAILED',
@@ -133,6 +137,7 @@ export async function runExpressAgent({ message, history = [], currentInfo = {},
         return { reply: PAUSE_SUPPORT_REPLY, shippingInfo: info, quickReplies: [], source: 'gemini', pauseChat: true, spamDetection: spamAssessment, aiTrace: { source: 'gemini', elapsedMs: Date.now() - started, steps: trace } };
       }
       for (const call of calls.filter((item: any) => item.name !== 'report_spam_assessment')) {
+        if (!await stillCurrent()) return superseded();
         const args = call.args || {};
         const toolStartedAt = Date.now();
         const draftBefore = debug ? snapshot(info) : undefined;
@@ -150,6 +155,7 @@ export async function runExpressAgent({ message, history = [], currentInfo = {},
             } else {
               const addressStartedAt = Date.now();
               const resolution = await resolveAgentAddress(args.address, side);
+              if (!await stillCurrent()) return superseded();
               const personKey = normalizeAddressSide(side);
               const person = info[personKey] || {};
               const addressField = side === 'pickup' ? 'pickup' : 'destination';
@@ -225,6 +231,7 @@ export async function runExpressAgent({ message, history = [], currentInfo = {},
     }
     return { reply: '', shippingInfo: info, quickReplies: [], source: 'error', handoverToOps: true, handoverContext: { reason: 'AGENT_BUDGET_EXHAUSTED', summary: message, requiredSupport: 'Tiếp tục xử lý yêu cầu Express.' }, spamDetection: spamAssessment, aiTrace: { source: 'error', reason: 'AGENT_BUDGET_EXHAUSTED', elapsedMs: Date.now() - started, steps: trace } };
   } catch (error: any) {
+    if (!await stillCurrent().catch(() => false)) return superseded();
     return { reply: SUPPORT_MESSAGE, shippingInfo: info, quickReplies: [], source: 'error', handoverToOps: true, handoverContext: { reason: 'GEMINI_UNAVAILABLE', summary: message, requiredSupport: 'Nhân viên tiếp quản yêu cầu Express.' }, spamDetection: spamAssessment, aiTrace: { source: 'error', reason: error?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT' : 'GEMINI_ERROR', elapsedMs: Date.now() - started, steps: trace } };
   }
 }

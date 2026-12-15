@@ -1,0 +1,19 @@
+{
+  "name": "call-monitoring-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Asterisk AMI -> Portal Express Lead (24h) + ZBS only on missed calls",
+  "scripts": {
+    "start": "bash scripts/run.sh",
+    "test": "node --test",
+    "check-portal-auth": "node src/cli/check-portal-auth.js",
+    "check-ami-tunnel": "node src/cli/check-ami-tunnel.js"
+  },
+  "dependencies": {
+    "pg": "^8.16.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

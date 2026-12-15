@@ -1,5 +1,5 @@
 import React from 'react';
-import { Package, Sparkles, RotateCcw, History, Lightbulb, MessageSquare, Users, GitBranch, Lock } from 'lucide-react';
+import { Package, Sparkles, RotateCcw, History, Lightbulb, MessageSquare, Users, GitBranch, FlaskConical } from 'lucide-react';
 
 interface HeaderProps {
   hasApiKey: boolean;
@@ -11,10 +11,8 @@ interface HeaderProps {
   onOpenZaloStatus?: () => void;
   isZaloConnected?: boolean | null;
   onOpenCrm?: () => void;
+  onOpenTestSessions?: () => void;
   onOpenDispatch?: () => void;
-  isAuthRequired?: boolean;
-  onOpenAdminLogin?: () => void;
-  onOpenQwenRouter?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -27,10 +25,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenZaloStatus,
   isZaloConnected,
   onOpenCrm,
+  onOpenTestSessions,
   onOpenDispatch,
-  isAuthRequired,
-  onOpenAdminLogin,
-  onOpenQwenRouter,
 }) => {
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-xs print:hidden">
@@ -82,15 +78,9 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* Admin Passcode Unlock */}
-          {isAuthRequired && onOpenAdminLogin && (
-            <button
-              onClick={onOpenAdminLogin}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 transition-colors cursor-pointer"
-              title="Mở khóa quản trị (ADMIN_PASSCODE)"
-            >
-              <Lock className="w-3.5 h-3.5 text-amber-600" />
-              <span className="hidden lg:inline">Admin</span>
+          {onOpenTestSessions && (
+            <button onClick={onOpenTestSessions} className="flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-700 transition-colors hover:bg-violet-100" title="Xem các phiên Zalo Test Sandbox">
+              <FlaskConical className="h-4 w-4" /><span className="hidden sm:inline">Test Sessions</span>
             </button>
           )}
 
@@ -122,15 +112,6 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="hidden sm:inline">Zalo OA</span>
             </button>
           )}
-
-          {/* AI Status Badge */}
-          <button type="button" onClick={onOpenQwenRouter} className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-blue-50 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors" title="Chọn nơi chạy Qwen và kiểm tra kết nối">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
-            </span>
-            <span>AI Router</span>
-          </button>
 
           {/* Sample Prompts */}
           <button

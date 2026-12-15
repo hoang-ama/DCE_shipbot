@@ -26,6 +26,8 @@ export interface Dimensions {
 export interface CargoItem { name: string; weight: string; weightKg: number; category?: string }
 export interface CargoInfo {
   items?: CargoItem[]; // multiple types in one shipment; aggregate fields stay compatible
+  /** Total volume across Express Basic cargo groups, in cm³. */
+  totalVolumeCm3?: number;
   name: string;
   weight: string;
   weightKg: number | null;
@@ -57,7 +59,7 @@ export interface ShippingInfo {
   selectedService?: 'standard' | 'express' | 'economy';
 }
 
-export type AITraceSource = 'rule' | 'qwen' | 'gemini' | 'rule_fallback' | 'unknown' | 'error';
+export type AITraceSource = 'rule' | 'gemini' | 'rule_fallback' | 'unknown' | 'error';
 export type AITraceStep = {
   node: string;
   status: 'ok' | 'skip' | 'error' | 'info';
@@ -70,6 +72,14 @@ export interface AITrace {
   reason: string;
   elapsedMs: number;
   steps: AITraceStep[];
+  architecture?: string;
+  intent?: string;
+  replySource?: 'RULE_BASE' | 'GEMINI' | 'RULE_FALLBACK' | 'RULE_BASE_AND_GEMINI';
+  thinkingLevel?: string;
+  thoughtsTokenCount?: number | null;
+  promptTokenCount?: number | null;
+  candidatesTokenCount?: number | null;
+  totalTokenCount?: number | null;
 }
 export interface LegacyAITrace {
   source: AITraceSource;
@@ -86,6 +96,7 @@ export interface ChatMessage {
   aiTrace?: AITrace;
   replyToId?: string;
   quickReplies?: string[];
+  formPath?: string;
 }
 
 export interface RoutingConfig {

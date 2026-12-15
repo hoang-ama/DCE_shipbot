@@ -22,25 +22,34 @@ import { RoutingConfig } from '../../shared/types';
 
 interface ZaloStatusData {
   connected: boolean;
-  tokenValid: boolean;
+  tokenValid: boolean | null;
+  smsGateway?: { configured: boolean; connected?: boolean | null; statusEndpoint?: string };
+  tokenProviderAvailable?: boolean;
+  tokenOwner?: string;
+  refreshOwner?: string;
+  localRefreshEnabled?: boolean;
+  localTokenPersistence?: boolean;
+  tokenAgeHours?: number | null;
+  tokenSync?: {
+    state: string;
+    localSaved: boolean;
+    databaseSaved: boolean;
+    portalSaved: boolean;
+    lastUpdatedAt: string | null;
+    lastSyncedAt: string | null;
+    lastSource: string | null;
+    lastError: string | null;
+  };
   zaloError: number | null;
   zaloMessage: string;
   database?: {
     connected: boolean;
     type: string;
   };
-  oauth?: {
-    loginUrl: string;
-    callbackUrl: string;
-  };
   config: {
     appId: string;
     hasAppSecret: boolean;
-    hasAccessToken: boolean;
-    hasRefreshToken: boolean;
     liveEnabled: boolean;
-    accessTokenMasked: string | null;
-    refreshTokenMasked: string | null;
   };
   ops?: {
     phone: string;
@@ -52,7 +61,6 @@ interface ZaloStatusData {
     activeSessions: number;
     serverTime: string;
     uptimeSeconds: number;
-    tokenAgeHours?: number;
   };
   logs: Array<{
     timestamp: string;
@@ -60,6 +68,16 @@ interface ZaloStatusData {
     summary: string;
     details?: any;
   }>;
+}
+
+interface OpsAccount {
+  userId: string;
+  createdAt: string;
+}
+
+interface SupplierAccount {
+  userId: string;
+  createdAt: string;
 }
 
 interface ZaloStatusModalProps {
@@ -77,42 +95,45 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
 }) => {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<ZaloStatusData | null>(null);
-  const [accessTokenInput, setAccessTokenInput] = useState('');
-  const [refreshTokenInput, setRefreshTokenInput] = useState('');
   const [opsPhoneInput, setOpsPhoneInput] = useState('0934691766');
-  const [supplierNameInput, setSupplierNameInput] = useState('Dichung Express');
-  const [supplierPhoneInput, setSupplierPhoneInput] = useState('0906106066');
   const [isSavingRouting, setIsSavingRouting] = useState(false);
-  const [showAddRoutingRole, setShowAddRoutingRole] = useState(false);
-  const [routingRoleInput, setRoutingRoleInput] = useState<'ops' | 'supplier'>('ops');
-  const [routingPhoneInput, setRoutingPhoneInput] = useState('');
-  const [routingNameInput, setRoutingNameInput] = useState('');
+  const [showAddOps, setShowAddOps] = useState(false);
+  const [opsRegistrationUserId, setOpsRegistrationUserId] = useState('');
+  const [opsAccounts, setOpsAccounts] = useState<OpsAccount[]>([]);
+  const [opsAccountsError, setOpsAccountsError] = useState<string | null>(null);
+  const [showAddSupplier, setShowAddSupplier] = useState(false);
+  const [supplierRegistrationUserId, setSupplierRegistrationUserId] = useState('');
+  const [supplierAccounts, setSupplierAccounts] = useState<SupplierAccount[]>([]);
+  const [supplierAccountsError, setSupplierAccountsError] = useState<string | null>(null);
   const [bankIdInput, setBankIdInput] = useState('MB');
   const [accountNoInput, setAccountNoInput] = useState('0934691766');
   const [accountNameInput, setAccountNameInput] = useState('DI CHUNG EXPRESS');
   const [isSavingPayment, setIsSavingPayment] = useState(false);
   const [znsTemplateIdInput, setZnsTemplateIdInput] = useState('');
-  const [asteriskWebhookUrl, setAsteriskWebhookUrl] = useState('https://ai.dichung.vn/api/asterisk/incoming-call');
+  const [asteriskWebhookUrl, setAsteriskWebhookUrl] = useState(() => `${window.location.origin}/api/asterisk/incoming-call`);
   const [asteriskCalls, setAsteriskCalls] = useState<Array<{ id: string; normalizedPhone: string; channelUsed: string; status: string; createdAt: string }>>([]);
   const [isSavingAsterisk, setIsSavingAsterisk] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ text: string; isError: boolean } | null>(null);
-  const [isUpdating, setIsUpdating] = useState(false);
   const [isTogglingLive, setIsTogglingLive] = useState(false);
-  const [activeTab, setActiveTab] = useState<'overview' | 'routing' | 'update' | 'database' | 'logs' | 'guide'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'routing' | 'database' | 'logs' | 'guide'>('overview');
   const [copied, setCopied] = useState(false);
-  const [copiedCallback, setCopiedCallback] = useState(false);
 
   const fetchStatus = async () => {
     setLoading(true);
     setActionMessage(null);
     try {
-      const res = await fetch('/api/zalo/status');
+      const [res, callMonitoringRes] = await Promise.all([
+        fetch('/api/zalo/status'),
+        fetch('/call-monitoring/api/status').catch(() => null),
+      ]);
       const json: ZaloStatusData = await res.json();
+      if (callMonitoringRes?.ok) {
+        const monitoring = await callMonitoringRes.json();
+        json.smsGateway = { configured: json.smsGateway?.configured ?? false, connected: monitoring.smsGateway?.connected ?? null, statusEndpoint: json.smsGateway?.statusEndpoint };
+      }
       setData(json);
       if (json.routing) {
         setOpsPhoneInput(json.routing.opsPhone ?? '0934691766');
-        setSupplierNameInput(json.routing.supplierName || 'Dichung Express');
-        setSupplierPhoneInput(json.routing.supplierPhone ?? '0906106066');
         if (onRoutingUpdate) onRoutingUpdate(json.routing);
       } else if (json.ops?.phone) {
         setOpsPhoneInput(json.ops.phone);
@@ -153,6 +174,16 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
     }
   };
 
+  const fetchOpsAccounts = async () => {
+    const res = await fetch('/api/ops/list');
+    const result = await res.json();
+    if (!res.ok || !Array.isArray(result?.opsAccounts)) {
+      throw new Error(result?.error || 'Không tải được danh sách Ops.');
+    }
+    setOpsAccounts(result.opsAccounts);
+    setOpsAccountsError(null);
+  };
+
   const handleSaveRouting = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSavingRouting(true);
@@ -163,13 +194,11 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           opsPhone: opsPhoneInput.trim(),
-          supplierName: supplierNameInput.trim(),
-          supplierPhone: supplierPhoneInput.trim(),
         }),
       });
       const json = await res.json();
       if (json.success) {
-        setActionMessage({ text: json.message || 'Đã lưu cấu hình Ops & Nhà cung cấp mặc định!', isError: false });
+        setActionMessage({ text: json.message || 'Đã lưu cấu hình DCE Ops!', isError: false });
         if (onRoutingUpdate) onRoutingUpdate(json);
         await fetchStatus();
       } else {
@@ -182,54 +211,103 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
     }
   };
 
-  const handleAddRoutingRole = async (e: React.FormEvent) => {
+  const handleRegisterOps = async (e: React.FormEvent) => {
     e.preventDefault();
-    const phone = routingPhoneInput.replace(/[\s.-]/g, '');
-    if (!/^(?:0\d{9}|\+?84\d{9,10})$/.test(phone)) {
-      setActionMessage({ text: 'Số điện thoại chưa đúng định dạng Việt Nam.', isError: true });
+    const userId = opsRegistrationUserId.trim();
+    if (!/^\d+$/.test(userId)) {
+      setActionMessage({ text: 'Zalo User ID phải là chuỗi chỉ gồm chữ số.', isError: true });
       return;
     }
-    const existingPhone = routingRoleInput === 'ops' ? data?.routing?.opsPhone : data?.routing?.supplierPhone;
-    if (existingPhone && !window.confirm(`Vai trò này đang dùng số ${existingPhone}. Thay bằng ${phone} và yêu cầu liên kết Zalo lại?`)) return;
 
     setIsSavingRouting(true);
     setActionMessage(null);
     try {
-      const res = await fetch('/api/config/routing', {
+      const res = await fetch('/api/ops/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(routingRoleInput === 'ops'
-          ? { opsPhone: phone }
-          : { supplierPhone: phone, supplierName: routingNameInput.trim() || 'Nhà cung cấp' }),
+        body: JSON.stringify({ userId }),
       });
       const result = await res.json();
-      if (!res.ok || !result.success) throw new Error(result.error || 'Không thể thêm đầu mối.');
-      setShowAddRoutingRole(false);
-      setRoutingPhoneInput('');
-      setRoutingNameInput('');
-      await fetchStatus();
-      setActionMessage({ text: `Đã lưu số ${phone} cho vai trò ${routingRoleInput === 'ops' ? 'Ops' : 'Supplier'}. Số này cần nhắn #ops hoặc #supplier trên OA để liên kết Zalo.`, isError: false });
+      if (!res.ok || !result.success) throw new Error(result.error || 'Không thể lưu tài khoản Ops.');
+      setShowAddOps(false);
+      setOpsRegistrationUserId('');
+      await fetchOpsAccounts().catch((error: any) => {
+        setOpsAccountsError(error?.message || 'Đã lưu UID nhưng chưa thể tải lại danh sách.');
+      });
+      setActionMessage({ text: result.message || 'Đã lưu tài khoản Ops.', isError: false });
     } catch (err: any) {
-      setActionMessage({ text: err?.message || 'Không thể thêm đầu mối.', isError: true });
+      setActionMessage({ text: err?.message || 'Không thể lưu tài khoản Ops.', isError: true });
     } finally {
       setIsSavingRouting(false);
     }
   };
 
-  const handleRemoveRoutingRole = async (role: 'ops' | 'supplier') => {
-    const roleLabel = role === 'ops' ? 'DCE Ops' : 'Supplier';
-    if (!window.confirm(`Gỡ vai trò ${roleLabel}? Số điện thoại và liên kết Zalo của vai trò này sẽ bị xóa khỏi cấu hình nhận đơn.`)) return;
+  const fetchSupplierAccounts = async () => {
+    const res = await fetch('/api/supplier/list');
+    const result = await res.json();
+    if (!res.ok || !Array.isArray(result?.supplierAccounts)) {
+      throw new Error(result?.error || 'Không tải được danh sách Supplier.');
+    }
+    setSupplierAccounts(result.supplierAccounts);
+    setSupplierAccountsError(null);
+  };
+
+  const handleRegisterSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const userId = supplierRegistrationUserId.trim();
+    if (!/^\d+$/.test(userId)) {
+      setActionMessage({ text: 'Zalo User ID phải là chuỗi chỉ gồm chữ số.', isError: true });
+      return;
+    }
+
+    setIsSavingRouting(true);
+    setActionMessage(null);
+    try {
+      const res = await fetch('/api/supplier/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId }),
+      });
+      const result = await res.json();
+      if (!res.ok || !result.success) throw new Error(result.error || 'Không thể lưu tài khoản Supplier.');
+      setShowAddSupplier(false);
+      setSupplierRegistrationUserId('');
+      await fetchSupplierAccounts().catch((error: any) => {
+        setSupplierAccountsError(error?.message || 'Đã lưu UID nhưng chưa tải lại được danh sách.');
+      });
+      setActionMessage({ text: result.message || 'Đã lưu tài khoản Supplier.', isError: false });
+    } catch (err: any) {
+      setActionMessage({ text: err?.message || 'Không thể lưu tài khoản Supplier.', isError: true });
+    } finally {
+      setIsSavingRouting(false);
+    }
+  };
+
+  const handleRemoveRoutingRole = async (role: 'ops' | 'supplier', userId?: string) => {
+    const roleLabel = role === 'ops' ? `UID Ops ${userId || ''}` : `UID Supplier ${userId || ''}`;
+    if (!userId) return;
+    const confirmation = `Gỡ UID ${userId} khỏi danh sách ${role === 'ops' ? 'DCE Ops' : 'Supplier'}?`;
+    if (!window.confirm(confirmation)) return;
     setIsSavingRouting(true);
     setActionMessage(null);
     try {
       const res = await fetch('/api/config/routing/remove-role', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role }),
+        body: JSON.stringify({ role, userId }),
       });
       const result = await res.json();
       if (!res.ok || !result.success) throw new Error(result.error || 'Không thể gỡ vai trò.');
-      await fetchStatus();
+      if (role === 'ops') {
+        await fetchOpsAccounts().catch((error: any) => {
+          setOpsAccountsError(error?.message || 'Đã gỡ UID nhưng chưa thể tải lại danh sách.');
+        });
+      } else {
+        await fetchSupplierAccounts().catch((error: any) => {
+          setSupplierAccountsError(error?.message || 'Đã gỡ UID nhưng chưa thể tải lại danh sách.');
+        });
+        await fetchStatus();
+      }
       setActionMessage({ text: result.message || `Đã gỡ vai trò ${roleLabel}.`, isError: false });
     } catch (err: any) {
       setActionMessage({ text: err?.message || 'Không thể gỡ vai trò.', isError: true });
@@ -296,6 +374,29 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'routing') return;
+    let active = true;
+    const loadAccounts = async () => {
+      try {
+        await fetchOpsAccounts();
+      } catch (error: any) {
+        if (active) setOpsAccountsError(error?.message || 'Không tải được danh sách Ops.');
+      }
+      try {
+        await fetchSupplierAccounts();
+      } catch (error: any) {
+        if (active) setSupplierAccountsError(error?.message || 'Không tải được danh sách Supplier.');
+      }
+    };
+    void loadAccounts();
+    const timer = window.setInterval(loadAccounts, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isOpen, activeTab]);
+
   const handleToggleLive = async () => {
     if (!data) return;
     const enabled = !data.config.liveEnabled;
@@ -323,79 +424,11 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
     }
   };
 
-  const handleUpdateToken = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!accessTokenInput.trim() && !refreshTokenInput.trim()) {
-      setActionMessage({ text: 'Vui lòng nhập Access Token hoặc Refresh Token!', isError: true });
-      return;
-    }
-
-    setIsUpdating(true);
-    setActionMessage(null);
-    try {
-      const res = await fetch('/api/zalo/update-token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          accessToken: accessTokenInput.trim() || undefined,
-          refreshToken: refreshTokenInput.trim() || undefined,
-        }),
-      });
-      const resJson = await res.json();
-      if (resJson.success) {
-        setActionMessage({
-          text: resJson.message || 'Cập nhật token thành công!',
-          isError: !resJson.tokenValid,
-        });
-        setAccessTokenInput('');
-        setRefreshTokenInput('');
-        fetchStatus();
-      } else {
-        setActionMessage({ text: resJson.error || 'Cập nhật thất bại', isError: true });
-      }
-    } catch (err: any) {
-      setActionMessage({ text: `Lỗi kết nối: ${err.message}`, isError: true });
-    } finally {
-      setIsUpdating(false);
-    }
-  };
-
-  const handleRefreshNow = async () => {
-    setIsUpdating(true);
-    setActionMessage(null);
-    try {
-      const res = await fetch('/api/zalo/refresh-now', {
-        method: 'POST',
-      });
-      const resJson = await res.json();
-      if (resJson.success) {
-        setActionMessage({ text: 'Làm mới token thành công!', isError: false });
-        fetchStatus();
-      } else {
-        setActionMessage({
-          text: resJson.message || 'Không thể làm mới token bằng Refresh Token hiện tại.',
-          isError: true,
-        });
-      }
-    } catch (err: any) {
-      setActionMessage({ text: `Lỗi: ${err.message}`, isError: true });
-    } finally {
-      setIsUpdating(false);
-    }
-  };
-
   const copyWebhookUrl = () => {
     const url = `${window.location.origin}/api/zalo/webhook`;
     navigator.clipboard.writeText(url);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  };
-
-  const copyCallbackUrl = () => {
-    const url = `${window.location.origin}/api/zalo/oauth/callback`;
-    navigator.clipboard.writeText(url);
-    setCopiedCallback(true);
-    setTimeout(() => setCopiedCallback(false), 2000);
   };
 
   if (!isOpen) return null;
@@ -447,7 +480,7 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                   {isTogglingLive ? 'Đang đổi…' : data?.config.liveEnabled ? 'Tắt gửi thật' : 'Bật gửi thật'}
                 </button>
               </div>
-              <p className="text-xs text-slate-500">Tự động gia hạn liên tục, lưu trữ vĩnh viễn & 1-Click ủy quyền</p>
+              <p className="text-xs text-slate-500">Shipbot quản lý token cục bộ và đồng bộ cập nhật qua SMS Service / Portal</p>
             </div>
           </div>
           <div className="flex items-center gap-1">
@@ -478,9 +511,8 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
             { id: 'overview', label: 'Tổng quan & Trạng thái' },
             { id: 'routing', label: 'Danh sách Ops & Supplier', icon: <Phone className="w-3.5 h-3.5 shrink-0" /> },
             { id: 'database', label: 'Lưu Vĩnh Viễn (DB)', icon: <Database className="w-3.5 h-3.5 shrink-0" /> },
-            { id: 'update', label: 'Dán Token' },
             { id: 'logs', label: `Nhật ký sự kiện (${data?.logs?.length || 0})` },
-            { id: 'guide', label: 'Giải pháp triệt để' },
+            { id: 'guide', label: 'Quản lý tập trung' },
           ] as const).map((tab) => (
             <button
               key={tab.id}
@@ -526,68 +558,78 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
               <div>
                 <h4 className="text-sm font-bold text-slate-900">Danh sách đầu mối điều phối</h4>
                 <p className="mt-1 text-xs text-slate-500">
-                  Các số điện thoại đang được cấu hình để nhận thông tin đơn. Trạng thái liên kết dựa trên Zalo user ID đã lưu.
+                  Danh sách DCE Ops được lưu theo UID Zalo trong PostgreSQL. Tài khoản đã đăng ký được hiển thị riêng từng hàng.
                 </p>
               </div>
 
               <div className="overflow-hidden rounded-xl border border-slate-200">
-                <div className="grid grid-cols-[minmax(100px,0.7fr)_minmax(120px,1.1fr)_minmax(125px,1fr)_minmax(90px,auto)] gap-3 bg-slate-50 px-4 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  <span>Vai trò</span><span>Tên / số điện thoại</span><span>Liên kết Zalo</span><span>Thao tác</span>
+                <div className="grid grid-cols-[minmax(90px,0.7fr)_minmax(150px,1.1fr)_minmax(125px,1fr)_minmax(90px,auto)] gap-3 bg-slate-50 px-4 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  <span>Vai trò</span><span>Zalo UID</span><span>Liên kết Zalo</span><span>Thao tác</span>
                 </div>
-                <div className="grid grid-cols-[minmax(100px,0.7fr)_minmax(120px,1.1fr)_minmax(125px,1fr)_minmax(90px,auto)] items-center gap-3 border-t border-slate-200 px-4 py-4 text-xs">
-                  <span className="inline-flex items-center gap-2 font-bold text-slate-800"><Zap className="h-4 w-4 text-amber-500" />DCE Ops</span>
-                  <div className="min-w-0">
-                    <div className="font-mono font-semibold text-slate-900">{data?.routing?.opsPhone || data?.ops?.phone || 'Chưa cấu hình'}</div>
-                    <div className="mt-1 text-[10px] text-slate-500">Đầu mối tiếp nhận cấp 1</div>
-                  </div>
-                  <div className="min-w-0">
-                    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[10px] font-semibold ${data?.routing?.isOpsLinked ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${data?.routing?.isOpsLinked ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                      {data?.routing?.isOpsLinked ? 'Đã liên kết' : 'Chưa liên kết'}
+                {opsAccounts.map((account) => (
+                  <div key={account.userId} className="grid grid-cols-[minmax(90px,0.7fr)_minmax(150px,1.1fr)_minmax(125px,1fr)_minmax(90px,auto)] items-center gap-3 border-t border-slate-200 px-4 py-4 text-xs">
+                    <span className="inline-flex items-center gap-2 font-bold text-slate-800"><Zap className="h-4 w-4 text-amber-500" />DCE Ops</span>
+                    <div className="min-w-0">
+                      <div className="truncate font-mono font-semibold text-slate-900" title={account.userId}>{account.userId}</div>
+                      {data?.routing?.opsUserId === account.userId && <div className="mt-1 text-[10px] text-slate-500">Người nhận chính tương thích</div>}
+                    </div>
+                    <span className="inline-flex w-fit items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />Đã liên kết
                     </span>
-                    {data?.routing?.opsUserId && <div className="mt-1 truncate font-mono text-[10px] text-slate-500" title={data.routing.opsUserId}>Zalo ID: {data.routing.opsUserId}</div>}
+                    <button type="button" disabled={isSavingRouting} onClick={() => handleRemoveRoutingRole('ops', account.userId)} className="inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 px-2.5 py-2 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 className="h-3.5 w-3.5" />Gỡ vai trò</button>
                   </div>
-                  <button type="button" disabled={isSavingRouting || !data?.routing?.opsPhone} onClick={() => handleRemoveRoutingRole('ops')} className="inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 px-2.5 py-2 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 className="h-3.5 w-3.5" />Gỡ vai trò</button>
-                </div>
-                <div className="grid grid-cols-[minmax(100px,0.7fr)_minmax(120px,1.1fr)_minmax(125px,1fr)_minmax(90px,auto)] items-center gap-3 border-t border-slate-200 px-4 py-4 text-xs">
-                  <span className="inline-flex items-center gap-2 font-bold text-slate-800"><Truck className="h-4 w-4 text-blue-600" />Supplier</span>
-                  <div className="min-w-0">
-                    <div className="font-semibold text-slate-900">{data?.routing?.supplierName || 'Chưa cấu hình'}</div>
-                    <div className="font-mono text-slate-700">{data?.routing?.supplierPhone || 'Chưa cấu hình'}</div>
-                    <div className="mt-1 text-[10px] text-slate-500">Nhà cung cấp mặc định / cấp 2</div>
+                ))}
+                {opsAccounts.length === 0 && (
+                  <div className="border-t border-slate-200 px-4 py-5 text-center text-xs text-slate-500">
+                    {opsAccountsError || 'Chưa có tài khoản Ops. Nhắn #ops từ tài khoản Zalo để đăng ký.'}
                   </div>
-                  <div className="min-w-0">
-                    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[10px] font-semibold ${data?.routing?.isSupplierLinked ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${data?.routing?.isSupplierLinked ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                      {data?.routing?.isSupplierLinked ? 'Đã liên kết' : 'Chưa liên kết'}
+                )}
+                {supplierAccounts.map((account) => (
+                  <div key={`supplier:${account.userId}`} className="grid grid-cols-[minmax(90px,0.7fr)_minmax(150px,1.1fr)_minmax(125px,1fr)_minmax(90px,auto)] items-center gap-3 border-t border-slate-200 px-4 py-4 text-xs">
+                    <span className="inline-flex items-center gap-2 font-bold text-slate-800"><Truck className="h-4 w-4 text-blue-600" />Supplier</span>
+                    <div className="min-w-0">
+                      <div className="truncate font-mono font-semibold text-slate-900" title={account.userId}>{account.userId}</div>
+                      {data?.routing?.supplierUserId === account.userId && <div className="mt-1 text-[10px] text-slate-500">UID chính tương thích với module điều phối cũ</div>}
+                    </div>
+                    <span className="inline-flex w-fit items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />Đã đăng ký
                     </span>
-                    {data?.routing?.supplierUserId && <div className="mt-1 truncate font-mono text-[10px] text-slate-500" title={data.routing.supplierUserId}>Zalo ID: {data.routing.supplierUserId}</div>}
+                    <button type="button" disabled={isSavingRouting} onClick={() => handleRemoveRoutingRole('supplier', account.userId)} className="inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 px-2.5 py-2 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 className="h-3.5 w-3.5" />Gỡ vai trò</button>
                   </div>
-                  <button type="button" disabled={isSavingRouting || !data?.routing?.supplierPhone} onClick={() => handleRemoveRoutingRole('supplier')} className="inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 px-2.5 py-2 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 className="h-3.5 w-3.5" />Gỡ vai trò</button>
-                </div>
+                ))}
+                {supplierAccounts.length === 0 && (
+                  <div className="border-t border-slate-200 px-4 py-5 text-center text-xs text-slate-500">
+                    {supplierAccountsError || 'Chưa có tài khoản Supplier. Nhắn #supplier từ tài khoản Zalo để đăng ký.'}
+                  </div>
+                )}
               </div>
 
-              <button type="button" onClick={() => setShowAddRoutingRole((visible) => !visible)} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"><Plus className="h-4 w-4" />Thêm / thay số Ops hoặc Supplier</button>
+              <button type="button" onClick={() => setShowAddOps((visible) => !visible)} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"><Plus className="h-4 w-4" />Add Ops</button>
 
-              {showAddRoutingRole && (
-                <form onSubmit={handleAddRoutingRole} className="grid gap-3 rounded-xl border border-blue-200 bg-blue-50/50 p-4 sm:grid-cols-[150px_1fr_1fr_auto] sm:items-end">
-                  <label className="space-y-1 text-[11px] font-semibold text-slate-600">Vai trò
-                    <select value={routingRoleInput} onChange={(e) => setRoutingRoleInput(e.target.value as 'ops' | 'supplier')} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800">
-                      <option value="ops">DCE Ops</option><option value="supplier">Supplier</option>
-                    </select>
+              {showAddOps && (
+                <form onSubmit={handleRegisterOps} className="grid gap-3 rounded-xl border border-blue-200 bg-blue-50/50 p-4 sm:grid-cols-[1fr_auto_auto] sm:items-end">
+                  <label className="space-y-1 text-[11px] font-semibold text-slate-600">Zalo User ID
+                    <input value={opsRegistrationUserId} onChange={(e) => setOpsRegistrationUserId(e.target.value)} type="text" inputMode="numeric" pattern="[0-9]+" autoComplete="off" required placeholder="Chỉ nhập chữ số" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-800" />
                   </label>
-                  {routingRoleInput === 'supplier' && <label className="space-y-1 text-[11px] font-semibold text-slate-600">Tên Supplier
-                    <input value={routingNameInput} onChange={(e) => setRoutingNameInput(e.target.value)} placeholder="Tên nhà cung cấp" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800" />
-                  </label>}
-                  <label className="space-y-1 text-[11px] font-semibold text-slate-600">Số điện thoại
-                    <input value={routingPhoneInput} onChange={(e) => setRoutingPhoneInput(e.target.value)} inputMode="tel" required placeholder="Ví dụ: 0901234567" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-800" />
+                  <button type="submit" disabled={isSavingRouting} className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50">{isSavingRouting ? 'Đang lưu…' : 'Lưu'}</button>
+                  <button type="button" disabled={isSavingRouting} onClick={() => { setShowAddOps(false); setOpsRegistrationUserId(''); }} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Hủy</button>
+                </form>
+              )}
+
+              <button type="button" onClick={() => setShowAddSupplier((visible) => !visible)} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"><Plus className="h-4 w-4" />Add Supplier</button>
+
+              {showAddSupplier && (
+                <form onSubmit={handleRegisterSupplier} className="grid gap-3 rounded-xl border border-blue-200 bg-blue-50/50 p-4 sm:grid-cols-[1fr_auto_auto] sm:items-end">
+                  <label className="space-y-1 text-[11px] font-semibold text-slate-600">Zalo User ID
+                    <input value={supplierRegistrationUserId} onChange={(e) => setSupplierRegistrationUserId(e.target.value)} type="text" inputMode="numeric" pattern="[0-9]+" autoComplete="off" required placeholder="Chỉ nhập chữ số" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-800" />
                   </label>
-                  <button type="submit" disabled={isSavingRouting} className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50">{isSavingRouting ? 'Đang lưu…' : 'Lưu số'}</button>
+                  <button type="submit" disabled={isSavingRouting} className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50">{isSavingRouting ? 'Đang lưu…' : 'Lưu'}</button>
+                  <button type="button" disabled={isSavingRouting} onClick={() => { setShowAddSupplier(false); setSupplierRegistrationUserId(''); }} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Hủy</button>
                 </form>
               )}
 
               <div className="rounded-lg border border-blue-100 bg-blue-50/70 p-3 text-[11px] leading-relaxed text-blue-900">
-                Mỗi vai trò hiện có một số nhận điều phối. Thay số sẽ hủy liên kết Zalo cũ; người dùng số mới cần nhắn <strong>#ops</strong> hoặc <strong>#supplier</strong> tới OA để liên kết. Gỡ vai trò sẽ xóa số và liên kết khỏi cấu hình nhận đơn.
+                Danh sách Ops và Supplier lưu theo Zalo UID trong PostgreSQL, tự cập nhật mỗi 5 giây khi tab này mở. Nhân viên có thể nhắn chính xác <strong>#ops</strong> hoặc <strong>#supplier</strong> tới OA để đăng ký. UID trong danh sách chỉ xác nhận vai trò đã đăng ký, không xác nhận API gửi tin thành công.
               </div>
             </section>
           )}
@@ -617,65 +659,32 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                   <p className="text-slate-600">
                     Chi tiết: <strong className="font-mono">{data?.zaloMessage || 'Đang kiểm tra...'}</strong>
                   </p>
-                  {data?.stats?.tokenAgeHours !== undefined && (
-                    <p className="text-slate-500 text-[11px]">
-                      Tuổi của Access Token: <strong>{data.stats.tokenAgeHours} giờ</strong> (Hệ thống tự động gia hạn trước khi chạm mốc 25h).
-                    </p>
-                  )}
+                  <p className="text-slate-500 text-[11px]">Shipbot lưu token trong RAM, cache và PostgreSQL; Call Monitoring tiếp tục gửi ZBS qua SMS Service.</p>
                 </div>
               </div>
 
-              {/* 1-Click Fast Re-Auth Banner */}
-              <div className="p-4 bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-xl space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 font-bold text-xs text-blue-900">
-                      <Zap className="w-4 h-4 text-amber-500 fill-amber-500" />
-                      Ủy Quyền 1-Click (Không cần vào API Explorer)
-                    </div>
-                    <p className="text-[11px] text-slate-600">
-                      Bấm nút để đăng nhập Zalo và xác nhận cấp quyền cho OA Đi Chung Express.
-                    </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                {[
+                  ['SMS Service', data?.smsGateway?.connected === true ? 'Đã kết nối' : data?.smsGateway?.connected === false ? 'Mất kết nối' : data?.smsGateway?.configured ? 'Đã cấu hình, chưa xác minh' : 'Chưa cấu hình'],
+                  ['Token Shipbot', data?.tokenProviderAvailable ? 'Đã có trong bộ nhớ' : 'Chưa được nạp'],
+                  ['Zalo Access Token', data?.tokenValid === true ? 'Hợp lệ' : data?.tokenValid === false ? 'Không hợp lệ' : 'Chưa kiểm tra'],
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <div className="text-slate-500">{label}</div>
+                    <div className="mt-1 break-words font-semibold text-slate-800">{value}</div>
                   </div>
-                  <a
-                    href="/api/zalo/oauth/login"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs flex items-center gap-1 shrink-0"
-                  >
-                    Ủy Quyền 1-Click <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
+                ))}
+              </div>
 
-                {/* Important notice to prevent and fix -14003 */}
-                <div className="p-2.5 bg-white/80 rounded-lg border border-blue-100 text-[11px] text-slate-700 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-blue-950 flex items-center gap-1">
-                      <span>⚙️ Callback URL bắt buộc trên Zalo Developers:</span>
-                    </span>
-                    <button
-                      onClick={copyCallbackUrl}
-                      className="px-2 py-0.5 bg-blue-100 hover:bg-blue-200 text-blue-800 rounded font-semibold text-[10px] flex items-center gap-1 transition-colors cursor-pointer"
-                    >
-                      {copiedCallback ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-600" />
-                          <span className="text-emerald-700">Đã chép!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Chép URL</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <div className="p-1.5 bg-slate-100 rounded font-mono text-[10.5px] text-slate-800 break-all select-all">
-                    {data?.oauth?.callbackUrl || `${window.location.origin}/api/zalo/oauth/callback`}
-                  </div>
-                  <p className="text-[10px] text-slate-500 leading-tight">
-                    * Nếu gặp lỗi <strong className="text-rose-600 font-mono">-14003: Invalid redirect uri</strong>: Mở <a href="https://developers.zalo.me/" target="_blank" rel="noreferrer" className="text-blue-600 underline font-semibold">Zalo Developers</a> &rarr; Ứng dụng &rarr; <strong>Cài đặt</strong> &rarr; mục <strong>Đăng nhập bằng Zalo / Official Account</strong> &rarr; dán Callback URL ở trên vào và bấm <strong>Lưu</strong>.
-                  </p>
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-xs text-blue-900">
+                <p className="font-bold">Quản trị token Zalo OA</p>
+                <p className="mt-1">Một lần cập nhật sẽ lưu token cho Shipbot và đồng bộ sang Portal qua SMS Service.</p>
+                <a href="/call-monitoring/#tokens" className="mt-3 inline-flex rounded-lg bg-blue-700 px-3 py-2 font-bold text-white hover:bg-blue-800">Dán Token</a>
+                <div className="mt-3 grid grid-cols-1 gap-1 text-[11px]">
+                  <p>Shipbot cache: {data?.tokenSync?.localSaved ? 'Đã lưu' : 'Chưa xác nhận'}</p>
+                  <p>PostgreSQL: {data?.tokenSync?.databaseSaved ? 'Đã lưu' : 'Chưa xác nhận'}</p>
+                  <p>Portal: {data?.tokenSync?.portalSaved ? 'Đã đồng bộ' : 'Chưa xác nhận'}</p>
+                  <p>Trạng thái đồng bộ: {data?.tokenSync?.state || 'NOT_INITIALIZED'}</p>
                 </div>
               </div>
 
@@ -698,8 +707,8 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                   </div>
                   <p className="text-[10px] text-slate-500">
                     {data?.database?.connected
-                      ? 'Token an toàn khi Render ngủ hoặc redeploy'
-                      : 'Bấm tab "Lưu Vĩnh Viễn" để gắn DB miễn phí'}
+                      ? 'PostgreSQL lưu phiên hội thoại và dữ liệu CRM'
+                      : 'Cấu hình DATABASE_URL của Shipbot để lưu dữ liệu hội thoại.'}
                   </p>
                 </div>
 
@@ -726,16 +735,9 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                 </div>
 
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-                  <span className="text-slate-500 font-medium">Access Token hiện hành</span>
-                  <div className="font-mono font-semibold text-slate-800 truncate">
-                    {data?.config.accessTokenMasked || 'Chưa có'}
-                  </div>
-                  <div className="flex items-center gap-1 text-[11px]">
-                    <span className={`w-1.5 h-1.5 rounded-full ${data?.tokenValid ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                    <span className={data?.tokenValid ? 'text-emerald-700' : 'text-rose-700 font-semibold'}>
-                      {data?.tokenValid ? 'Hợp lệ' : 'Không hợp lệ / Hết hạn'}
-                    </span>
-                  </div>
+                  <span className="text-slate-500 font-medium">Đơn vị sở hữu token</span>
+                  <div className="font-semibold text-slate-800">Shipbot</div>
+                  <div className="text-[11px] text-amber-700 font-semibold">{data?.tokenProviderAvailable ? 'Có Access Token cục bộ' : 'Chưa có Access Token'}</div>
                 </div>
 
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
@@ -763,14 +765,14 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                 </div>
               </div>
 
-              {/* Cấu hình Điều phối DCE Ops & Nhà cung cấp mặc định */}
+              {/* Cấu hình số điện thoại hiển thị cho DCE Ops */}
               <form onSubmit={handleSaveRouting} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                 <div>
                   <h4 className="text-xs font-bold text-slate-900">
-                    Cấu hình Zalo Điều phối (DCE Ops & Nhà cung cấp mặc định)
+                    Cấu hình DCE Ops
                   </h4>
                   <p className="text-[10.5px] text-slate-500">
-                    Khi đơn chưa có giá chuẩn, hệ thống tự động đẩy đơn sang các số Zalo này để báo giá
+                    Số điện thoại này là metadata liên hệ; danh sách tài khoản nhận diện theo Zalo UID ở tab Ops & Supplier.
                   </p>
                 </div>
 
@@ -787,41 +789,10 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                       className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                      Tên Nhà cung cấp mặc định
-                    </label>
-                    <input
-                      type="text"
-                      value={supplierNameInput}
-                      onChange={(e) => setSupplierNameInput(e.target.value)}
-                      placeholder="Dichung Express"
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                      SĐT Zalo Nhà cung cấp
-                    </label>
-                    <input
-                      type="text"
-                      value={supplierPhoneInput}
-                      onChange={(e) => setSupplierPhoneInput(e.target.value)}
-                      placeholder="0906106066"
-                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                    />
-                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="text-[10.5px] text-slate-500">
-                    NCC: <strong className="text-slate-700">{supplierNameInput}</strong> —{' '}
-                    {data?.routing?.isSupplierLinked ? (
-                      <span className="text-emerald-600 font-semibold">Đã liên kết Zalo OA</span>
-                    ) : (
-                      <span>Nhắn <code className="bg-slate-200 px-1 rounded">#supplier</code> tới OA để kích hoạt</span>
-                    )}
-                  </span>
+                  <span className="text-[10.5px] text-slate-500">Supplier được quản lý riêng theo Zalo UID.</span>
                   <button
                     type="submit"
                     disabled={isSavingRouting}
@@ -950,25 +921,7 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                 )}
               </form>
 
-              {/* Action buttons */}
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('update')}
-                  className="flex-1 py-2 px-3 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold transition-colors shadow-xs"
-                >
-                  Dán & Cập nhật Token thủ công
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRefreshNow}
-                  disabled={isUpdating}
-                  className="py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? 'animate-spin' : ''}`} />
-                  Thử Refresh Token
-                </button>
-              </div>
+              <a href="/call-monitoring/#tokens" className="inline-flex rounded-xl border border-blue-200 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50">Dán Token</a>
             </div>
           )}
 
@@ -986,13 +939,13 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                 <div className="space-y-1">
                   <p className="font-bold text-sm">
                     {data?.database?.connected
-                      ? 'Đã kết nối PostgreSQL: Token & Phiên chat được lưu vĩnh viễn!'
-                      : 'Chưa gắn DATABASE_URL: Token chỉ lưu trên RAM và file tạm'}
+                      ? 'Đã kết nối PostgreSQL: dữ liệu hội thoại được lưu trữ.'
+                      : 'Chưa gắn DATABASE_URL: một số dữ liệu hội thoại chỉ lưu trong RAM.'}
                   </p>
                   <p className="text-slate-600 leading-relaxed text-[11px]">
                     {data?.database?.connected
-                      ? 'Mỗi khi Zalo tự động gia hạn cặp Access/Refresh Token mới, mã sẽ được ghi trực tiếp vào PostgreSQL. Ngay cả khi Render sleep, restart hoặc redeploy, hệ thống vẫn duy trì token liên tục không bao giờ mất.'
-                      : 'Trên Render Free Tier, mỗi lần container restart hoặc sau 15 phút không có khách nhắn tin, ổ đĩa tạm bị xóa sạch. Nếu có PostgreSQL, dữ liệu không bao giờ bị mất.'}
+                      ? 'Token Zalo không được lưu trong PostgreSQL của Shipbot; SMS Service / Portal là đơn vị quản lý token.'
+                      : 'Một số dữ liệu chỉ lưu trong RAM cho đến khi cấu hình PostgreSQL.'}
                   </p>
                 </div>
               </div>
@@ -1000,11 +953,11 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
               {!data?.database?.connected && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                   <p className="font-bold text-slate-900 text-sm">
-                    🚀 Cách kích hoạt PostgreSQL miễn phí trên Render (1 phút):
+                    Cấu hình PostgreSQL cho Shipbot:
                   </p>
                   <ol className="list-decimal list-inside space-y-2 text-slate-700 text-[11px] leading-relaxed">
                     <li>
-                      Vào <strong>dashboard.render.com</strong> &rarr; Nhấn nút <strong>+ New</strong> (góc trên bên phải) &rarr; Chọn <strong>PostgreSQL</strong>.
+                      Vào <strong>bảng điều khiển hạ tầng</strong> &rarr; Nhấn nút <strong>+ New</strong> (góc trên bên phải) &rarr; Chọn <strong>PostgreSQL</strong>.
                     </li>
                     <li>
                       Đặt tên là <code className="bg-slate-200 px-1 rounded">dce-shipbot-db</code>, chọn <strong>Free Plan</strong> &rarr; Bấm <strong>Create Database</strong>.
@@ -1019,70 +972,12 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                       </div>
                     </li>
                     <li>
-                      Bấm <strong>Save Changes</strong>. Render sẽ tự động lưu token và phiên chat vĩnh viễn!
+                      Bấm <strong>Save Changes</strong> để lưu dữ liệu hội thoại của Shipbot.
                     </li>
                   </ol>
                 </div>
               )}
             </div>
-          )}
-
-          {/* TAB 3: UPDATE TOKEN */}
-          {activeTab === 'update' && (
-            <form onSubmit={handleUpdateToken} className="space-y-4 text-xs">
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 leading-relaxed">
-                <p className="font-bold mb-1">💡 Hướng dẫn lấy Token từ Zalo Developers trong 30 giây:</p>
-                <ol className="list-decimal list-inside space-y-1 text-slate-700 text-[11px]">
-                  <li>
-                    Truy cập trang{' '}
-                    <a
-                      href="https://developers.zalo.me/tools/explorer"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-blue-600 font-bold underline inline-flex items-center gap-0.5"
-                    >
-                      API Explorer Zalo <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </li>
-                  <li>Chọn: Version 4 | Loại: <strong>OA Access Token</strong></li>
-                  <li>Chọn Ứng dụng: <strong>Đi Chung Express</strong> | Chọn OA: <strong>Dịch vụ hàng hóa Đi Chung</strong></li>
-                  <li>Nhấn nút <strong>Tạo Access Token</strong> hoặc copy ô <strong>Access token</strong> & <strong>Refresh token</strong> dán vào form bên dưới.</li>
-                </ol>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="font-bold text-slate-700">Access Token mới (Bắt buộc nếu token cũ hết hạn):</label>
-                <textarea
-                  value={accessTokenInput}
-                  onChange={(e) => setAccessTokenInput(e.target.value)}
-                  placeholder="Dán mã Access Token bắt đầu bằng x9xDJ... vào đây"
-                  rows={3}
-                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="font-bold text-slate-700">Refresh Token mới (Tùy chọn - khuyên dùng để tự động gia hạn):</label>
-                <input
-                  type="text"
-                  value={refreshTokenInput}
-                  onChange={(e) => setRefreshTokenInput(e.target.value)}
-                  placeholder="Dán mã Refresh Token bắt đầu bằng PZ7g0..."
-                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                />
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="submit"
-                  disabled={isUpdating}
-                  className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs flex items-center justify-center gap-2"
-                >
-                  {isUpdating ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Key className="w-4 h-4" />}
-                  Lưu & Kích Hoạt Ngay
-                </button>
-              </div>
-            </form>
           )}
 
           {/* TAB 4: LOGS */}
@@ -1141,48 +1036,15 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
             </div>
           )}
 
-          {/* TAB 5: GUIDE */}
           {activeTab === 'guide' && (
-            <div className="space-y-3 text-xs text-slate-700 leading-relaxed">
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-                <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <Database className="w-4 h-4 text-emerald-600" />
-                  1. Giải pháp triệt để: Gắn PostgreSQL miễn phí trên Render
-                </div>
-                <p className="text-slate-600">
-                  Đây là cách triệt để nhất để không bao giờ bị đứt chuỗi token. Render cung cấp 1 cơ sở dữ liệu PostgreSQL hoàn toàn miễn phí. Khi có PostgreSQL, token tự động cập nhật và duy trì liên tục vĩnh viễn.
-                </p>
+            <section className="space-y-3 text-xs text-slate-700 leading-relaxed">
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+                <h4 className="font-bold text-slate-900">Quản lý token Zalo OA</h4>
+                <p className="mt-2">Shipbot dùng token đã nạp vào RAM, phục hồi từ cache hoặc PostgreSQL, và đồng bộ cặp cập nhật thủ công sang Portal qua SMS Service.</p>
+                <p className="mt-2">Tự động refresh hiện đang khóa cho tới khi xác nhận SMS Service và các deployment khác không refresh cùng OA/App.</p>
+                <a href="/call-monitoring/#tokens" className="mt-3 inline-flex rounded-lg bg-blue-700 px-3 py-2 font-bold text-white">Dán Token</a>
               </div>
-
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-                <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <Zap className="w-4 h-4 text-blue-600" />
-                  2. Cơ chế Ủy Quyền 1-Click (OAuth Login URL)
-                </div>
-                <p className="text-slate-600">
-                  Tại Zalo Developers &rarr; Cài đặt &rarr; Official Account: Bạn thêm URL callback:
-                </p>
-                <div className="flex items-center gap-2 p-1.5 bg-slate-200 rounded font-mono text-[11px]">
-                  <span className="truncate">{window.location.origin}/api/zalo/oauth/callback</span>
-                  <button onClick={copyCallbackUrl} className="text-blue-600 hover:text-blue-800">
-                    {copiedCallback ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-                <p className="text-slate-600 mt-1">
-                  Mỗi khi cần cấp quyền, chỉ cần bấm link 1-Click, không cần mở API Explorer copy chuỗi token thủ công.
-                </p>
-              </div>
-
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-                <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <Terminal className="w-4 h-4 text-slate-700" />
-                  3. Cơ chế tự động làm mới chủ động (Proactive Refresh)
-                </div>
-                <p className="text-slate-600">
-                  ShipBot được trang bị cơ chế tự động quét sau mỗi 18 tiếng (trước khi token chạm ngưỡng 25 tiếng) để tự động đổi lấy cặp token mới. Token luôn luôn mới và không bao giờ bị chết.
-                </p>
-              </div>
-            </div>
+            </section>
           )}
         </div>
 

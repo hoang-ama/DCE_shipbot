@@ -18,7 +18,6 @@ import { completedTraceTurns, formatTraceTurn, formatRecentTraceTurns, copyTrace
 
 const TRACE_SOURCES: Record<AITraceSource, { label: string; color: string }> = {
   rule: { label: 'Rule-based', color: 'bg-emerald-100 text-emerald-800' },
-  qwen: { label: 'Qwen trích xuất', color: 'bg-violet-100 text-violet-800' },
   gemini: { label: 'Gemini', color: 'bg-blue-100 text-blue-800' },
   rule_fallback: { label: 'Rule-based fallback', color: 'bg-amber-100 text-amber-900' },
   unknown: { label: 'Chưa xác định', color: 'bg-slate-100 text-slate-600' },
@@ -26,8 +25,6 @@ const TRACE_SOURCES: Record<AITraceSource, { label: string; color: string }> = {
 };
 const NODE_NAMES: Record<string, string> = {
   service_router: 'Chọn dịch vụ', service_router_gemini: 'Gemini phân loại dịch vụ', ride_rule: 'Ride – Rule-based', ride_gemini: 'Ride – Gemini', rent_rule: 'Rent – Rule-based', rent_gemini: 'Rent – Gemini', truck_rule: 'Truck – Rule-based', truck_gemini: 'Truck – Gemini', tour_rule: 'Tour – Rule-based', tour_gemini: 'Tour – Gemini',
-  rule: 'Rule-based / Fast Path', qwen: 'Qwen local', validate: 'Extraction Validator',
-  rule_extract: 'Rule-based NLP / DCE', qwen_extract: 'Qwen Extract', qwen_reply: 'Qwen Reply',
   address_resolution: 'Phân tích Maps / dữ liệu Đi Chung', rule_decision: 'Rule Base kiểm tra nguồn và độ tin cậy', resolve_address: 'Tool phân giải địa chỉ',
   merge: 'Hợp nhất dữ liệu', reply_validate: 'Reply Validator', gemini_extract_validate: 'Gemini Extraction Validator', gemini_validate: 'Gemini Reply Validator', final: 'Kết quả cuối cùng',
   local_reply: 'Tạo phản hồi bằng Rule-based', rule_reply: 'Rule-based viết câu trả lời', rule_ops_fallback: 'Rule-based nhờ DCE Ops hỗ trợ', legacy_pipeline: 'Pipeline Express gốc',
@@ -57,16 +54,11 @@ const REASONS: Record<string, string> = {
   ADDRESS_ACCEPTED_BY_SOURCE_AND_CONFIDENCE: 'Rule Base chấp nhận theo nguồn và độ tin cậy',
   ADDRESS_REQUIRES_CUSTOMER_CLARIFICATION: 'Rule Base yêu cầu khách xác nhận hoặc bổ sung địa chỉ',
   RULE_VALIDATED: 'Rule-based đủ dữ liệu cho lượt này', UNHANDLED_TEXT: 'Còn nội dung chưa xử lý',
-  TEXT_RECEIVED: 'Đã nhận câu trả lời từ Qwen', REPLY_VALIDATED: 'Câu trả lời qua kiểm tra',
   CANONICAL_FORM: 'Dùng phiếu xác nhận chính thức của backend', DATA_MERGED: 'Dữ liệu đã xác minh',
   SAFE_FALLBACK: 'Chỉ sử dụng thông tin đã xác minh', GEMINI_TEXT_RECEIVED: 'Gemini tạo câu trả lời',
   FAST_PATH: 'Khớp quy tắc, không gọi LLM', NO_MATCH: 'Không khớp quy tắc nhanh',
-  RULE_DISABLED: 'Fast Path đang tắt', QWEN_DISABLED: 'Qwen đang tắt',
   DIRECT_LEGACY: 'Tác vụ được chuyển thẳng sang Express gốc',
-  JSON_RECEIVED: 'Đã nhận JSON, chưa xác thực', VALIDATED: 'Dữ liệu Qwen đã qua kiểm tra',
   RULE_REPLY: 'Backend tạo câu trả lời, không gọi thêm LLM',
-  QWEN_TIMEOUT: 'Qwen quá thời gian chờ', QWEN_BUSY: 'Qwen đang xử lý request khác',
-  QWEN_INPUT_TOO_LONG: 'Đầu vào vượt giới hạn ký tự', NO_QWEN_RESULT: 'Không có kết quả Qwen để kiểm tra',
   GEMINI_JSON_RECEIVED: 'Gemini trả JSON; backend tiếp tục kiểm tra và tổng hợp', RULE_FOLLOWUP_SELECTED: 'Rule-based chọn tối đa hai trường còn thiếu để hỏi', RULE_RESPONSE_CREATED: 'Câu trả lời do Rule-based tạo', GEMINI_CREDITS_EXHAUSTED: 'Gemini báo hết credit; Rule-based hướng khách nhờ DCE Ops',
   GEMINI_NO_CLIENT: 'Gemini chưa được khởi tạo', GEMINI_TIMEOUT: 'Gemini quá thời gian chờ',
   GEMINI_REQUEST_ERROR: 'Lỗi gọi Gemini', GEMINI_EMPTY_RESPONSE: 'Gemini không trả nội dung',

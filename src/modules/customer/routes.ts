@@ -1,16 +1,75 @@
+import { sendQuoteCompletionPrompt, sendManualCustomerMessage } from '../zalo/messaging/notifications/customer';
 import { Router, Request, Response } from 'express';
 import { databaseState } from '../../database/connection';
 import { inMemoryCustomers, inMemoryMessages } from './state';
-import { zaloUserSessions } from '../conversation/state';
-import { sendZaloOAReply } from '../zalo/sender';
-import { ensureActiveChatSession, saveSessionsCache } from '../conversation/service';
+import { zaloUserSessions } from '../../chatbot/conversation/state';
+import { ensureActiveChatSession, saveSessionsCache } from '../../chatbot/conversation/service';
 import { recordCrmInteraction } from './service';
 import { logZaloEvent } from '../zalo/events';
-import { getLinkedZaloIds } from '../zalo/outbound-tracking';
-import { clearHumanPause, HUMAN_PAUSE_MS, setHumanPauseUntil } from '../handover/pause';
-import { invalidateConversationGeneration } from '../handover/generation';
+import { getLinkedZaloIds } from '../zalo/messaging/outbound-tracking';
+import { clearHumanPause, HUMAN_PAUSE_MS, setHumanPauseUntil } from '../../chatbot/conversation/handover/pause';
+import { invalidateConversationGeneration } from '../../chatbot/conversation/locks';
+import { getZaloSessionForCrm, isCurrentSession, withSessionLock } from '../../chatbot/express-basic/session';
+import { getDraft, getDraftVersion } from '../../chatbot/express-basic/draft';
+import { buildPublicQuoteHistory, getCurrentValidation } from '../../chatbot/express-basic/pricing/service';
+import { getTestExpressSession } from '../../chatbot/express-basic/session';
+import { getCurrentValidation as getTestValidation } from '../../chatbot/express-basic/pricing/service';
+import { listActiveTestSessions } from '../../chatbot/conversation/test-session';
 
 export const router = Router();
+
+function redactTestSecrets<T>(value: T): T {
+  if (typeof value === 'string') return value.replace(/([?&]t=)[a-f0-9]{64}(?=[&#\s]|$)/giu, '$1[REDACTED]') as T;
+  if (Array.isArray(value)) return value.map(redactTestSecrets) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactTestSecrets(item)])) as T;
+  }
+  return value;
+}
+
+router.get('/api/crm/test-sessions', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const now = Date.now();
+  return res.json(listActiveTestSessions().map((test) => ({
+    id: test.id,
+    customerId: test.customerId,
+    createdAt: test.createdAt,
+    expiresAt: test.expiresAt,
+    expiresInMs: Math.max(0, test.expiresAt - now),
+    customerMessageCount: test.customerMessageCount,
+    consecutiveSpamCount: test.consecutiveSpamCount,
+    isPaused: test.isPaused,
+    pauseReason: test.pauseReason,
+  })));
+});
+
+router.get('/api/crm/test-sessions/:testSessionId', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { testSessionId } = req.params;
+  const test = listActiveTestSessions().find((session) => session.id === testSessionId);
+  if (!test) return res.status(404).json({ error: 'TEST_SESSION_NOT_FOUND' });
+  const expressSession = getTestExpressSession(test.oaId, test.id);
+  return res.json(redactTestSecrets({
+    id: test.id,
+    customerId: test.customerId,
+    createdAt: test.createdAt,
+    expiresAt: test.expiresAt,
+    expiresInMs: Math.max(0, test.expiresAt - Date.now()),
+    customerMessageCount: test.customerMessageCount,
+    consecutiveSpamCount: test.consecutiveSpamCount,
+    isPaused: test.isPaused,
+    pauseReason: test.pauseReason,
+    messages: test.messages,
+    traceEvents: test.traceEvents,
+    express: expressSession ? {
+      draft: expressSession.draft,
+      validation: getTestValidation(expressSession),
+      quoteHistory: buildPublicQuoteHistory(expressSession),
+      draftVersion: expressSession.draftVersion,
+      status: expressSession.status,
+    } : null,
+  }));
+});
 
 router.get('/api/crm/customers', async (req: Request, res: Response) => {
   const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
@@ -71,6 +130,32 @@ router.get('/api/crm/customers/:userId/messages', async (req: Request, res: Resp
   let list = inMemoryMessages.filter((m) => m.user_id === userId);
   if (sessionId) list = list.filter((m) => m.session_id === sessionId);
   return res.json(list);
+});
+
+router.get('/api/crm/customers/:userId/express-context', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const userId = req.params.userId.trim();
+  const conversationSessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+  if (!userId || !conversationSessionId || userId.length > 100 || conversationSessionId.length > 200) {
+    return res.status(400).json({ error: 'INVALID_CONVERSATION_ID' });
+  }
+  const session = getZaloSessionForCrm(userId, conversationSessionId);
+  if (!session) return res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+  return withSessionLock(session.sessionId, () => {
+    if (!isCurrentSession(session) || getZaloSessionForCrm(userId, conversationSessionId) !== session) {
+      return res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+    }
+    return res.json({
+      status: session.status,
+      version: getDraftVersion(session),
+      draft: getDraft(session),
+      formSent: session.formSent,
+      closed: session.status === 'CLOSED',
+      intent: session.lastIntent || null,
+      validation: getCurrentValidation(session),
+      quoteHistory: buildPublicQuoteHistory(session),
+    });
+  });
 });
 
 router.post('/api/crm/customers/:userId/quote-complete', async (req: Request, res: Response) => {
@@ -156,7 +241,7 @@ router.post('/api/crm/customers/:userId/quote-complete', async (req: Request, re
 
   let customerPromptSent = false;
   if (!contactPromptSkipped && !updatedDraft.afterQuotePromptSent) {
-    customerPromptSent = await sendZaloOAReply(userId, prompt);
+    customerPromptSent = await sendQuoteCompletionPrompt(userId, prompt);
     updatedDraft.afterQuotePromptSent = customerPromptSent;
     if (customerPromptSent) {
       if (session) session.history.push({ role: 'model', content: prompt });
@@ -203,7 +288,7 @@ router.post('/api/crm/customers/:userId/send', async (req: Request, res: Respons
   const linkedIds = getLinkedZaloIds(userId);
   invalidateConversationGeneration(linkedIds);
   const pauseUntil = await setHumanPauseUntil(linkedIds, Date.now() + HUMAN_PAUSE_MS);
-  const success = await sendZaloOAReply(userId, text.trim(), 'MANUAL_CRM');
+  const success = await sendManualCustomerMessage(userId, text.trim());
 
   if (success) {
     const { session } = ensureActiveChatSession(userId, {

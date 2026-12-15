@@ -2,7 +2,6 @@ import { Type } from '@google/genai';
 import { apiKey, callGeminiStructured, isGeminiQuotaError } from './gemini-structured';
 import { expandVietnameseShorthand } from './mediaAgent';
 import { formatVnd, parseBaseQuoteAmountVnd, type OrderFormData } from './dispatchAgent';
-import { callPassengerQwen, parsePassengerQwenJson } from '../../../chatbot/passenger-transport/qwen-client';
 
 export function buildPaymentLinkMessage(
   trackingCode: string,
@@ -131,7 +130,7 @@ function safeHistory(history: Array<{ role?: string; sender?: string; content?: 
   const selected: Array<{ role: string; content: string }> = [];
   let size = 0;
   // Keep the newest chat context up to an approximate 20k-token budget, leaving room
-  // for the system prompt and generated answer within Qwen's context window.
+  // for the system prompt and generated answer within the model context window.
   for (let i = history.length - 1; i >= 0 && size < 80_000; i--) {
     const item = history[i];
     const content = String(item.content || item.text || '').slice(-3_000);
@@ -144,35 +143,24 @@ function safeHistory(history: Array<{ role?: string; sender?: string; content?: 
   return selected.reverse();
 }
 
-export async function classifyCustomerQuoteWithQwen(body: {
+export async function askCustomerQuoteClarificationWithGemini(body: {
   message: string; quotePartner?: string; form?: Partial<OrderFormData>;
   history?: Array<{ role?: string; sender?: string; content?: string; text?: string }>;
 }) {
-  const system = `Bạn phân loại phản hồi của khách sau khi nhận báo giá vận chuyển. Chọn đúng một trạng thái: ACCEPT (khách đồng ý rõ ràng với báo giá/chốt đơn), DECLINE (khách nói rõ không nhận báo giá/không đi đơn/dừng đơn), UNCLEAR (hỏi thêm, mặc cả, cảm thán giá đắt/cao nhưng chưa nói rõ từ chối, hoặc không thể hiện quyết định). Không suy diễn từ chối chỉ vì khách hỏi giảm giá hay nói giá cao. Chỉ xét tin mới nhất; lịch sử chỉ để hiểu tham chiếu. Trả JSON duy nhất: {"decision":"ACCEPT|DECLINE|UNCLEAR"}.`;
-  const result = await callPassengerQwen(system, {
-    quotePartner: body.quotePartner || 'DCE',
-    history: safeHistory(body.history),
-    latestMessage: body.message,
-  }, 80, 30_000);
-  const parsed = parsePassengerQwenJson(result.text);
-  if (!['ACCEPT', 'DECLINE', 'UNCLEAR'].includes(parsed?.decision)) throw new Error('QWEN_QUOTE_DECISION_SCHEMA');
-  return { decision: parsed.decision as QuoteDecision, elapsedMs: result.elapsedMs, model: result.model, rawOutput: result.text };
-}
+  const prompt = `Bạn là CSKH vận chuyển. Khách vừa nhận báo giá nhưng chưa thể hiện rõ đồng ý hay từ chối. Đọc lịch sử hội thoại để hiểu đầy đủ trao đổi, hỏi ngắn gọn một câu để làm rõ khách muốn chốt theo báo giá, cần giải đáp thêm, hay không tiếp tục. Không tự giảm giá, không tự xác nhận đơn, không bịa chính sách hoặc cam kết.
 
-export async function askCustomerQuoteClarificationWithQwen(body: {
-  message: string; quotePartner?: string; form?: Partial<OrderFormData>;
-  history?: Array<{ role?: string; sender?: string; content?: string; text?: string }>;
-}) {
-  const system = `Bạn là CSKH vận chuyển. Khách vừa nhận báo giá nhưng chưa thể hiện rõ đồng ý hay từ chối. Đọc lịch sử hội thoại được cung cấp để hiểu đầy đủ trao đổi, hỏi ngắn gọn một câu để làm rõ khách muốn chốt theo báo giá, cần giải đáp thêm, hay không tiếp tục. Không tự giảm giá, không tự xác nhận đơn, không bịa chính sách hoặc cam kết. Trả JSON duy nhất {"reply":"..."}.`;
-  const result = await callPassengerQwen(system, {
-    quotePartner: body.quotePartner || 'DCE',
-    quoteContext: body.form || {},
-    history: safeHistory(body.history),
-    latestMessage: body.message,
-  }, 160, 30_000);
-  const parsed = parsePassengerQwenJson(result.text);
-  if (typeof parsed?.reply !== 'string' || !parsed.reply.trim()) throw new Error('QWEN_QUOTE_CLARIFICATION_SCHEMA');
-  return { reply: parsed.reply.trim().slice(0, 1200), elapsedMs: result.elapsedMs, model: result.model, rawOutput: result.text };
+Đối tác: ${body.quotePartner || 'DCE'}
+Thông tin đơn: ${JSON.stringify(body.form || {})}
+Lịch sử: ${safeHistory(body.history).map((item) => `${item.role}: ${item.content}`).join('\n')}
+Tin mới nhất: ${body.message}
+Chỉ trả JSON {"reply":"..."}.`;
+  const { data, model_used } = await callGeminiStructured(prompt, {
+    type: Type.OBJECT,
+    properties: { reply: { type: Type.STRING } },
+    required: ['reply'],
+  });
+  if (typeof data?.reply !== 'string' || !data.reply.trim()) throw new Error('GEMINI_QUOTE_CLARIFICATION_SCHEMA');
+  return { reply: data.reply.trim().slice(0, 1200), model: model_used };
 }
 
 export async function analyzeCustomerQuoteResponse(body: {

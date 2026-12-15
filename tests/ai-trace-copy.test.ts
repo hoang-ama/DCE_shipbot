@@ -8,7 +8,7 @@ function makeTurn(i: number): ChatMessage[] {
     { id: `u${i}`, sender: 'user', text: `Khách ${i}`, timestamp: '12:00' },
     { id: `b${i}`, sender: 'bot', replyToId: `u${i}`, text: `Bot ${i}`, timestamp: '12:01', aiTrace: {
       source: 'gemini', reason: 'FALLBACK', elapsedMs: 300, steps: [
-        { node: 'qwen_extract', status: 'error', elapsedMs: 100, reason: 'INVALID_JSON', detail: { input: 'prompt input', rawOutput: '{invalid', error: { message: 'error text', cause: 'test cause' } } },
+        { node: 'gemini_extract', status: 'error', elapsedMs: 100, reason: 'INVALID_JSON', detail: { input: 'prompt input', rawOutput: '{invalid', error: { message: 'error text', cause: 'test cause' } } },
         { node: 'gemini', status: 'ok', detail: { output: { cargo: 'hoa quả' }, metadata: { tokens: 42 } } },
       ],
     } },

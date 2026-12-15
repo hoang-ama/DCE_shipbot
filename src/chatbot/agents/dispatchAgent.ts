@@ -1,5 +1,5 @@
 import { Type } from '@google/genai';
-import { parseVietnameseMoney } from '../../modules/pricing/quotes';
+import { parseVietnameseMoney } from '../../modules/pricing/money';
 import { apiKey, callGeminiStructured, isGeminiQuotaError } from './gemini-structured';
 import { expandVietnameseShorthand, stripStaffToCskhFillers } from './mediaAgent';
 

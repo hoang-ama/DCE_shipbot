@@ -25,10 +25,12 @@ COPY server.ts ./
 COPY tsconfig.json ./
 COPY dify_dichung_bot.yml ./
 COPY src ./src
-COPY chatbot ./chatbot
+COPY call-monitoring-service/src ./call-monitoring-service/src
+COPY call-monitoring-service/web ./call-monitoring-service/web
+COPY call-monitoring-service/package.json ./call-monitoring-service/package.json
 
 # Ensure runtime user can write fallback cache files (.zalo_token.json, .zalo_sessions.json)
-RUN chown -R node:node /app
+RUN mkdir -p /app/data /app/logs /app/token-data /app/call-monitoring-service/runtime && chown -R node:node /app
 USER node
 
 EXPOSE 2700
