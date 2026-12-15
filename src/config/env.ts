@@ -8,7 +8,6 @@ export let liveZalo = runtime.zalo.live;
 export const tokenMode = runtime.zalo.tokenMode;
 export const allowRefresh = tokenMode === 'local_owner' &&
   runtime.zalo.refresh && runtime.zalo.refreshOwnershipConfirmed;
-export const adminPasscode = (process.env.ADMIN_PASSCODE || process.env.ADMIN_API_KEY || '').trim();
 
 export function setZaloLive(enabled: boolean): void {
   runtime.zalo.live = enabled;

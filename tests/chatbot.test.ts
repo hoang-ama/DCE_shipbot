@@ -37,13 +37,15 @@ test('safe defaults do not send Zalo when no local token pair has been loaded', 
 test('environment template keeps Shipbot production secrets explicit and live effects disabled by default', () => {
   const content = readFileSync(new URL('../.env.example', import.meta.url), 'utf8');
   const keys = [...content.matchAll(/^([A-Z_]+)=/gm)].map(match => match[1]);
-  assert.ok(keys.includes('ADMIN_PASSCODE'));
+  assert.ok(!keys.includes('ADMIN_PASSCODE'));
+  assert.ok(!keys.includes('ADMIN_API_KEY'));
   assert.ok(keys.includes('APP_URL'));
   assert.ok(keys.includes('ZALO_TOKEN_OWNER'));
   assert.ok(keys.includes('ZALO_WEBHOOK_SIGNATURE_SECRET'));
   assert.ok(keys.includes('CALL_MONITORING_AMI_ENABLED'));
   assert.match(content, /^ZALO_TOKEN_OWNER=false$/m);
-  assert.match(content, /^ZALO_WEBHOOK_FORWARD_ENABLED=false$/m);
+  assert.match(content, /^ZALO_WEBHOOK_RELAY_SECRET=$/m);
+  assert.doesNotMatch(content, /^ZALO_WEBHOOK_FORWARD_(?:ENABLED|URL)=/m);
   assert.equal(databaseEnabled, Boolean(process.env.DATABASE_URL?.trim()));
   assert.equal(runtime.zalo.live, false);
 });

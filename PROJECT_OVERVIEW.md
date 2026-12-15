@@ -79,8 +79,8 @@ Logic bóc tách và bảo vệ dữ liệu tập trung tại [`src/chatbot/extr
 server.ts (HTTP Entrypoint, /api/express-agent/playground, /api/zalo/webhook, /api/dispatch, Static dist/)
 │
 ├── src/config/ & src/shared/
-│   ├── env.ts, runtime.ts         # Cấu hình cổng 2700, HOST=0.0.0.0, ADMIN_PASSCODE
-│   ├── access-guard.ts            # Bảo vệ endpoint nhạy cảm (khi ADMIN_PASSCODE != "")
+│   ├── env.ts, runtime.ts         # Cấu hình cổng 2700, HOST=0.0.0.0
+│   ├── access-guard.ts            # Chặn endpoint quản trị ở production cho tới khi có lớp truy cập tin cậy
 │   └── service-menu.ts            # Menu nhóm dịch vụ dùng chung trong router nghiệp vụ
 │
 ├── src/chatbot/agents/ (AI Multi-Agent Layer - dùng chung Web/Zalo & Simulator)

@@ -43,8 +43,8 @@
 ### 2.1. Kiến trúc Module Hóa (Tách Server & AI Multi-Agent)
 ```text
 server.ts                           # Express HTTP entrypoint, /api/chat, /api/zalo/webhook, /api/dispatch, Vite/static prod fallback
-├── src/config/                     # Env & runtime config (HOST=0.0.0.0, ADMIN_PASSCODE, Zalo/DB/Chatbot settings)
-├── src/shared/                     # access-guard (ADMIN_PASSCODE), system-routes (/api/health, /api/auth/*), service menu, types
+├── src/config/                     # Env & runtime config (HOST=0.0.0.0, Zalo/DB/Chatbot settings)
+├── src/shared/                     # access-guard (production admin API boundary), system-routes (/api/health), service menu, types
 ├── src/database/                   # PostgreSQL pool, bootstrap restore (<24h sessions), migrations/001_express.sql
 ├── src/chatbot/
 │   ├── engine.ts & services/       # Router đa dịch vụ (Web: GROUP_MENU; Zalo OA: mặc định express)
@@ -60,18 +60,16 @@ server.ts                           # Express HTTP entrypoint, /api/chat, /api/z
 │   ├── coordinator.ts              # handlePartnerZaloMessage() & handleCustomerZaloWorkflow()
 │   └── routes.ts                   # GET /api/dispatch/orders & POST /api/dispatch/orders/:trackingCode/action
 ├── src/modules/                    # Nghiệp vụ Server tách module: zalo, customer, conversation, handover, booking, pricing, supplier, payment, asterisk
-└── src/frontend/                   # React 19 UI (index.html, playground.html, dichung.html, DispatchMonitorModal, AdminAuthModal, CrmModal 24h)
+└── src/frontend/                   # React 19 UI (index.html, playground.html, dichung.html, DispatchMonitorModal, CrmModal 24h)
 ```
 
 ### 2.2. Vòng đời 15 trạng thái đơn hàng (`OrderWorkflowState`)
 `COLLECTING_INFO` $\rightarrow$ `WAITING_DCE` $\leftrightarrow$ `CLARIFYING_FOR_DCE` $\rightarrow$ *(nếu DCE từ chối)* `WAITING_CSDT` $\leftrightarrow$ `CLARIFYING_FOR_CSDT` $\rightarrow$ *(nếu có giá gốc +30%)* `QUOTED_WAITING_CUSTOMER` $\rightarrow$ `COLLECTING_RECIPIENT_PHONE` $\rightarrow$ `COLLECTING_SENDER_PHONE` $\rightarrow$ `COLLECTING_PAYMENT_PARTY` $\rightarrow$ `COLLECTING_PAYMENT_TIME` (+ link VietQR song song nếu trả lúc gửi) $\rightarrow$ `WAITING_DRIVER_PHONE_DCE` / `WAITING_DRIVER_PHONE_CSDT` $\rightarrow$ `COMPLETED` (nhánh kết thúc khác: `CUSTOMER_DECLINED`, `REJECTED`).
 
-### 2.3. Bảo mật API (`ADMIN_PASSCODE`) & Database Migration
-- **Khi `ADMIN_PASSCODE` để trống** (mặc định ban đầu): tất cả route mở để không làm gián đoạn vận hành hiện tại.
-- **Khi cấu hình `ADMIN_PASSCODE=<pass>` trên VPS**:
-  - Client tự gửi header `x-admin-passcode` qua [`auth.ts`](./src/frontend/utils/auth.ts) + popup [`AdminAuthModal.tsx`](./src/frontend/components/AdminAuthModal.tsx).
-  - Các route **được bảo vệ**: `/api/crm/*`, `/api/dispatch/*`, `/api/orders` (trừ link công khai `GET/POST /api/orders/:code/quote` và `/api/orders/:code/payment`), `/api/config/*`, `/api/ops/*`, `/api/pricing/routes*`, `/api/db/*`, `/api/zalo/oauth/*`, `/api/zalo/status`, `/api/asterisk/calls`.
-  - Các route **công khai**: `/api/health`, `/api/auth/status`, `/api/auth/verify`, `/api/chat`, `/api/zalo/webhook`, `/api/payment/webhook`, `/api/asterisk/incoming-call`, `/quote/:trackingCode`, `/pay/:trackingCode`, `/api/chatbot/*`.
+### 2.3. Ranh giới truy cập API & Database Migration
+- Các endpoint quản trị (`/api/crm/*`, `/api/dispatch/*`, `/api/orders` ngoại trừ portal quote/payment có token riêng, `/api/config/*`, `/api/ops/*`, `/api/pricing/routes*`, `/api/db/*`, `/api/zalo/*` nhạy cảm, `/api/asterisk/calls`) bị từ chối ở production.
+- Chỉ cho phép truy cập lại sau khi đặt ứng dụng sau lớp xác thực đáng tin cậy hoặc mạng riêng; repository hiện không có session login thay thế. Local/development vẫn mở các API để kiểm thử.
+- Health và các webhook tiếp tục dùng cơ chế xác thực riêng của từng tích hợp.
 - **Database PostgreSQL** (`001_express.sql`): tự chạy migration khi khởi động (`initDatabaseAndRestore`), thêm các cột `workflow_state`, `assigned_partner`, `chat_session_id`, `payment_party`, `payment_timing`, `driver_phone` trên `shipping_orders`; `current_session_id`, `session_started_at`, `human_takeover` trên `crm_customers`; và bảng `order_dispatch_threads` phục vụ Quote-Reply.
 
 ### 2.4. Kiểm thử & Deploy chuẩn
@@ -99,12 +97,12 @@ Deploy tự động lên VPS qua GitHub Actions ([`deploy.yml`](./.github/workfl
 | **T-06** | Waterfall 2 cấp | Điều phối DCE trước; DCE từ chối mới chuyển CSĐT (`Dichung Express`) | Dev & Ops | ✅ Done | P0 | `WAITING_DCE` $\rightarrow$ `WAITING_CSDT` $\rightarrow$ `REJECTED` |
 | **T-07** | Multi-Order | Khớp đa đơn Zalo qua Quote-Reply (`zaloMsgId`), `#4_số` & tự hỏi khi $\ge 2$ đơn | Dev Team | ✅ Done | P0 | Lưu bảng `order_dispatch_threads` |
 | **T-08** | Post-Quote Flow | Thu thập SĐT nhận $\rightarrow$ gửi $\rightarrow$ bên trả $\rightarrow$ thời điểm + link VietQR song song $\rightarrow$ SĐT tài xế | Dev Team | ✅ Done | P0 | Hoàn tất 15 trạng thái tới `COMPLETED` |
-| **T-09** | Security & UI | Admin Passcode guard + Modal **Điều phối Live** 3 kênh + Simulator `/playground.html` | Dev Team | ✅ Done | P1 | Hiện đang để trống `ADMIN_PASSCODE` theo yêu cầu |
+| **T-09** | Security & UI | Production admin API boundary + Modal **Điều phối Live** 3 kênh + Simulator `/playground.html` | Dev Team | ✅ Done | P1 | API quản trị production bị đóng cho tới khi có lớp truy cập tin cậy |
 | **T-10** | VPS Deploy | Kiểm tra GitHub Actions & container VPS sau push `f7323c2` | Dev / Ops | 🔄 In Progress | P0 | Kiểm tra `/api/health` và DB migration trên `https://ai.dichung.vn` |
 | **T-11** | Live Zalo Binding | Nhắn `#ops` từ Zalo `0934691766` & `#supplier` từ Zalo `0906106066` trên production | Biz Owner / Ops | ⏳ To Do | P0 | Bắt buộc thực hiện để bot gửi đơn cho đúng 2 tài khoản thật |
 | **T-12** | UAT Thực tế | Chạy thử 5–10 đơn thật qua đủ luồng (Báo giá DCE, DCE từ chối $\rightarrow$ CSĐT, Chốt & Tài xế) | Biz Owner & Dev | ⏳ To Do | P0 | Xác nhận đúng câu chữ CSKH, giá +30% và handoff mượt |
 | **T-13** | Payment Config | Cấu hình `PAYMENT_BANK_ID`, `ACCOUNT_NO`, Webhook SePay/Casso trên VPS | Biz Owner / Dev | ⏳ To Do | P1 | Tự động xác nhận `PAID` khi khách quét link VietQR |
-| **T-14** | Admin Security | Đặt `ADMIN_PASSCODE` chính thức vào `.env` trên VPS & chia sẻ nội bộ team | Biz Owner / Dev | ⏳ To Do | P1 | Khóa truy cập `/api/crm/*`, `/api/orders`, `/api/dispatch/*` |
+| **T-14** | Admin Security | Thiết lập lớp xác thực perimeter/VPN cho API quản trị production | Biz Owner / Dev | ⏳ To Do | P1 | Hiện các API nhạy cảm bị từ chối mặc định ở production |
 | **T-15** | Asterisk Call | Nối tổng đài Asterisk + template ZNS (`zalo_zns_template_id`) & test cuộc gọi nhỡ | Dev Team | ⏳ To Do | P2 | Gắn cuộc gọi với phiên 24h & tôn trọng handover |
 | **T-16** | Multi-Supplier | Mở rộng danh sách nhiều nhà xe Cấp 2+ theo tuyến/tỉnh thay vì chỉ CSĐT mặc định | Dev & Biz | 📋 Backlog | P2 | Pha tiếp theo sau khi UAT luồng 2 cấp chạy ổn định |
 | **T-17** | KPI Reporting | Báo cáo tỷ lệ chốt đơn, thời gian phản hồi DCE/CSĐT, doanh thu & biên lợi nhuận | Dev & Biz | 📋 Backlog | P3 | Export dashboard hoặc sync định kỳ ra Google Sheets |

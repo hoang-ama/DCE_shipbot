@@ -38,7 +38,6 @@ services:
       PORT: 2700
       HOST: 0.0.0.0
       APP_URL: ${APP_URL:?APP_URL must be configured}
-      ADMIN_PASSCODE: ${ADMIN_PASSCODE:?ADMIN_PASSCODE must be configured}
       DATABASE_URL: "postgresql://${POSTGRES_USER:-shipbot}:${POSTGRES_PASSWORD:-shipbot_secret}@postgres:2732/${POSTGRES_DB:-shipbot_db}"
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ZALO_APP_ID: ${ZALO_APP_ID:-}
@@ -48,8 +47,8 @@ services:
       ZALO_TOKEN_OWNER: ${ZALO_TOKEN_OWNER:-false}
       ZALO_WEBHOOK_RELAY_ONLY: "false"
       ZALO_WEBHOOK_RELAY_SECRET: ${ZALO_WEBHOOK_RELAY_SECRET:-}
-      ZALO_WEBHOOK_FORWARD_URL: ${ZALO_WEBHOOK_FORWARD_URL:-}
-      ZALO_WEBHOOK_FORWARD_ENABLED: ${ZALO_WEBHOOK_FORWARD_ENABLED:-false}
+      ZALO_WEBHOOK_FORWARD_URL: ${ZALO_WEBHOOK_FORWARD_URL:-http://dce-test-bot-relay:2700/api/internal/zalo/webhook}
+      ZALO_WEBHOOK_FORWARD_ENABLED: ${ZALO_WEBHOOK_FORWARD_ENABLED:-true}
       ZALO_TOKEN_CACHE_FILE: /app/token-data/.zalo_token.json
       CALL_MONITORING_AMI_HOST: ${CALL_MONITORING_AMI_HOST:-call-monitoring-ami-tunnel}
       CALL_MONITORING_AMI_PORT: ${CALL_MONITORING_AMI_PORT:-5041}
@@ -64,6 +63,8 @@ services:
       SEND_LEDGER_FILE: /app/data/send-ledger.jsonl
       ZBS_TOKEN_CACHE_FILE: /app/data/zbs-tokens.json
       CALL_MONITORING_LOGS_DIR: /app/logs
+      ADMIN_BASIC_AUTH_USER: ${ADMIN_BASIC_AUTH_USER:?Required}
+      ADMIN_BASIC_AUTH_PASSWORD: ${ADMIN_BASIC_AUTH_PASSWORD:?Required}
     volumes:
       - shipbot_token_data:/app/token-data
       - ./call-monitoring-service/.env:/app/call-monitoring-service/.env:ro

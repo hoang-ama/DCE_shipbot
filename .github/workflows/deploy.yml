@@ -65,14 +65,30 @@ jobs:
           script: |
             set -e
             cd ~/dichung-ai-stack/DCE_shipbot
-            test -f .env || { echo "Missing DCE_shipbot .env; refusing deployment."; exit 1; }
+            test -s .env || { echo "Missing or empty DCE_shipbot .env; refusing deployment."; exit 1; }
+            test -s call-monitoring-service/.env || { echo "Missing or empty call-monitoring-service/.env; refusing deployment."; exit 1; }
+            test -s call-monitoring-service/runtime/service.env || { echo "Missing or empty call-monitoring-service/runtime/service.env; refusing deployment."; exit 1; }
+            python3 - <<'PY'
+            from pathlib import Path
+            values = {}
+            for raw in Path('.env').read_text().splitlines():
+              line = raw.strip()
+              if not line or line.startswith('#') or '=' not in line: continue
+              key, value = line.split('=', 1)
+              values[key.strip()] = value.strip().strip('\"').strip("'")
+            if 'CALL_MONITORING_AMZALO_WEBHOOK_RELAY_SECRET' in values:
+              raise SystemExit('Rename CALL_MONITORING_AMZALO_WEBHOOK_RELAY_SECRET to ZALO_WEBHOOK_RELAY_SECRET in .env.')
+            if not values.get('ZALO_WEBHOOK_RELAY_SECRET', '').strip():
+              raise SystemExit('ZALO_WEBHOOK_RELAY_SECRET is missing in .env; refusing deployment.')
+            PY
             df -h /
             docker system df
             git pull --ff-only origin main
+            if docker compose version >/dev/null 2>&1; then COMPOSE="docker compose"; else COMPOSE="docker-compose"; fi
+            $COMPOSE config --quiet
             if [ -n "${{ secrets.GHCR_READ_TOKEN }}" ]; then
               echo "${{ secrets.GHCR_READ_TOKEN }}" | docker login ghcr.io -u hoang-ama --password-stdin
             fi
-            if docker compose version >/dev/null 2>&1; then COMPOSE="docker compose"; else COMPOSE="docker-compose"; fi
             if ! docker network inspect dce-webhook-relay >/dev/null 2>&1; then
               docker network create dce-webhook-relay >/dev/null 2>&1 || docker network inspect dce-webhook-relay >/dev/null
             fi
@@ -86,7 +102,6 @@ jobs:
             done
             if [ "$healthy" -ne 1 ]; then $COMPOSE logs --tail=100 app; exit 1; fi
             $COMPOSE exec -T app node -e '
-            if (!process.env.ADMIN_PASSCODE?.trim()) { console.error("ADMIN_PASSCODE: MISSING"); process.exit(1); }
             if (process.env.ZALO_WEBHOOK_RELAY_ONLY !== "false") { console.error("Direct webhook mode misconfigured"); process.exit(1); }
             console.log("Production configuration: OK");
             '

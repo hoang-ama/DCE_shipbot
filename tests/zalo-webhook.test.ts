@@ -294,7 +294,7 @@ test('Shipbot Compose and deployment preserve production identity and safe integ
   assert.ok(compose.includes('${PORT:-2700}:2700'));
   assert.match(compose, /pg_data:/u);
   assert.ok(compose.includes('@postgres:2732'));
-  assert.ok(compose.includes('ADMIN_PASSCODE: ${ADMIN_PASSCODE:?ADMIN_PASSCODE must be configured}'));
+  assert.doesNotMatch(compose, /ADMIN_PASSCODE|ADMIN_API_KEY/u);
   assert.ok(compose.includes('APP_URL: ${APP_URL:?APP_URL must be configured}'));
   assert.ok(compose.includes('GEMINI_API_KEY: ${GEMINI_API_KEY:-}'));
   assert.ok(compose.includes('ZALO_APP_ID: ${ZALO_APP_ID:-}'));
@@ -302,19 +302,26 @@ test('Shipbot Compose and deployment preserve production identity and safe integ
   assert.doesNotMatch(compose, /ZALO_OA_ACCESS_TOKEN|ZALO_REFRESH_TOKEN/u);
   assert.ok(compose.includes('ZALO_TOKEN_OWNER: ${ZALO_TOKEN_OWNER:-false}'));
   assert.ok(compose.includes('ZALO_WEBHOOK_RELAY_ONLY: "false"'));
-  assert.ok(compose.includes('ZALO_WEBHOOK_FORWARD_ENABLED: ${ZALO_WEBHOOK_FORWARD_ENABLED:-false}'));
+  assert.ok(compose.includes('ZALO_WEBHOOK_FORWARD_ENABLED: ${ZALO_WEBHOOK_FORWARD_ENABLED:-true}'));
+  assert.ok(compose.includes('ZALO_WEBHOOK_FORWARD_URL: ${ZALO_WEBHOOK_FORWARD_URL:-http://dce-test-bot-relay:2700/api/internal/zalo/webhook}'));
+  assert.ok(compose.includes('ZALO_WEBHOOK_RELAY_ONLY: "false"'));
+  assert.match(deploy, /docker network inspect dce-webhook-relay/u);
+  assert.match(deploy, /docker compose config --quiet|COMPOSE config --quiet|COMPOSE config -q/u);
+  assert.match(deploy, /call-monitoring-service\/runtime\/service\.env/u);
+  assert.match(deploy, /ZALO_WEBHOOK_RELAY_SECRET/u);
+  assert.match(deploy, /CALL_MONITORING_AMZALO_WEBHOOK_RELAY_SECRET/u);
   assert.match(compose, /external: true[\s\S]*?name: dce-webhook-relay/u);
   const postgresConfig = compose.split('  app:')[0];
   assert.doesNotMatch(postgresConfig, /dce-webhook-relay/u);
   assert.match(deploy, /if: github\.event_name == 'workflow_dispatch'/u);
   assert.match(deploy, /environment: production/u);
-  assert.match(deploy, /cd ~\/dichung-ai-stack\/DCE_shipbot[\s\S]*?test -f \.env/u);
-  assert.match(deploy, /ADMIN_PASSCODE: MISSING/u);
+  assert.match(deploy, /cd ~\/dichung-ai-stack\/DCE_shipbot[\s\S]*?test -s \.env/u);
+  assert.doesNotMatch(deploy, /ADMIN_PASSCODE|ADMIN_API_KEY/u);
   assert.match(deploy, /ZALO_WEBHOOK_RELAY_ONLY !== "false"/u);
   assert.doesNotMatch(deploy, /cp\s+.*\.env|scp\s+.*\.env/u);
 });
 
-test('public URLs derive from APP_URL and production admin passcode stays required', async () => {
+test('public OAuth URLs derive from APP_URL without legacy admin passcode configuration', async () => {
   const previousAppUrl = process.env.APP_URL;
   const previousNodeEnv = process.env.NODE_ENV;
   process.env.APP_URL = 'https://test.example.invalid';
@@ -323,8 +330,8 @@ test('public URLs derive from APP_URL and production admin passcode stays requir
     assert.equal(getOAuthRedirectUri({} as express.Request), 'https://test.example.invalid/api/zalo/oauth/callback');
     const compose = await readFile(new URL('../docker-compose.yml', import.meta.url), 'utf8');
     const deploy = await readFile(new URL('../.github/workflows/deploy.yml', import.meta.url), 'utf8');
-    assert.ok(compose.includes('ADMIN_PASSCODE: ${ADMIN_PASSCODE:?ADMIN_PASSCODE must be configured}'));
-    assert.match(deploy, /ADMIN_PASSCODE: MISSING/u);
+    assert.doesNotMatch(compose, /ADMIN_PASSCODE|ADMIN_API_KEY/u);
+    assert.doesNotMatch(deploy, /ADMIN_PASSCODE|ADMIN_API_KEY/u);
   } finally {
     if (previousAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = previousAppUrl;

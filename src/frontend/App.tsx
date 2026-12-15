@@ -10,8 +10,6 @@ import { ExpressBasicContextPanel } from './components/experiment/ExpressBasicCo
 import { type ExpressBasicQuoteView } from './components/express-basic/ExpressBasicContextView';
 import { ZaloExpressContextPanel } from './components/express-basic/ZaloExpressContextPanel';
 import { PanelErrorBoundary } from './components/common/PanelErrorBoundary';
-import { AdminAuthModal } from './components/AdminAuthModal';
-import { installAdminFetchInterceptor } from './utils/auth';
 import type { ExpressFormInput, FormValidationResult } from '../modules/forms/express/types';
 import { ZaloLiveChatPanel, type LiveCustomer } from './components/ZaloLiveChatPanel';
 import { SamplePromptsModal } from './components/SamplePromptsModal';
@@ -79,8 +77,6 @@ export default function App() {
   const [liveCustomer, setLiveCustomer] = useState<LiveCustomer | null>(null);
   const [trackingCode, setTrackingCode] = useState<string>(generateTrackingCode());
   const [hasApiKey, setHasApiKey] = useState<boolean>(true);
-  const [isAuthOpen, setIsAuthOpen] = useState(false);
-  const [authRequired, setAuthRequired] = useState(false);
 
   // Modals state
   const [isSamplesOpen, setIsSamplesOpen] = useState<boolean>(false);
@@ -142,21 +138,17 @@ export default function App() {
       .catch(() => {});
   };
 
-  // Preserve Shipbot's Admin Passcode gate on the migrated Test Bot interface.
+  // Remove the obsolete browser credential once; no passcode is read or sent by this UI.
   useEffect(() => {
-    const onAuthRequired = () => setIsAuthOpen(true);
-    window.addEventListener('dce-admin-auth-required', onAuthRequired);
-    installAdminFetchInterceptor(onAuthRequired);
-    fetch('/api/auth/status').then(r => r.json()).then(data => {
-      setAuthRequired(Boolean(data?.authRequired));
-      if (data?.authRequired && !data?.authorized) setIsAuthOpen(true);
-    }).catch(() => undefined);
-    return () => window.removeEventListener('dce-admin-auth-required', onAuthRequired);
+    try {
+      localStorage.removeItem('dce_admin_passcode_v1');
+    } catch {
+      // Ignore unavailable browser storage.
+    }
   }, []);
 
-  // Load health and bootstrap data. Protected calls use the saved passcode.
+  // Load health and bootstrap data. Production admin APIs are controlled by the server access boundary.
   useEffect(() => {
-
     fetch('/api/health')
       .then((res) => res.json())
       .then((data) => {
@@ -496,12 +488,6 @@ export default function App() {
         onClose={() => setIsDispatchOpen(false)}
       />
 
-      <AdminAuthModal
-        isOpen={isAuthOpen}
-        canDismiss={!authRequired}
-        onClose={() => setIsAuthOpen(false)}
-        onVerified={() => { setIsAuthOpen(false); loadBootstrapData(); }}
-      />
     </div>
   );
 }

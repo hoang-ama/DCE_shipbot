@@ -29,6 +29,21 @@ test('Call Monitoring .env files load into isolated objects without changing Tes
   assert.equal(process.env.PORT, originalPort);
 });
 
+
+test('Call Monitoring setup refuses missing config and ships a credential-free runtime template', () => {
+  const example = readFileSync(new URL('../call-monitoring-service/runtime/service.env.example', import.meta.url), 'utf8');
+  const setup = readFileSync(new URL('../call-monitoring-service/scripts/setup-docker.sh', import.meta.url), 'utf8');
+  const configCore = readFileSync(new URL('../call-monitoring-service/src/config-core.js', import.meta.url), 'utf8');
+  const names = [...example.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map(match => match[1]);
+  assert.ok(names.length > 0);
+  for (const name of names) assert.ok(configCore.includes(name), `unused runtime setting: ${name}`);
+  assert.match(example, /^AMI_SECRET=$/m);
+  assert.match(example, /^PORTAL_COOKIE_TOKEN=$/m);
+  assert.match(setup, /! -s runtime\/service\.env/u);
+  assert.match(setup, /No configuration files were created or overwritten/u);
+  assert.doesNotMatch(setup, /cp runtime\/service\.env\.example runtime\/service\.env/u);
+});
+
 test('embedded Call Monitoring service constructs without starting another HTTP server or background work', () => {
   const config = makeConfig({ AMI_ENABLED: 'false', ZBS_TOKEN_MODE: 'sms_service' });
   const service = createCallMonitoringService({ config: {

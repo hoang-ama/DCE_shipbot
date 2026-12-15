@@ -7,7 +7,7 @@ Nhánh làm việc: `feature/sync-test-bot-architecture`
 
 ## Tóm tắt
 
-Đã đồng bộ Shipbot sang kiến trúc Express Basic, Conversation, Zalo Messaging/Webhook, Form, Ops/Supplier và Call Monitoring của Test Bot. Giữ các khác biệt production có chủ đích: container và image Shipbot, cổng 2700, PostgreSQL/volume Shipbot, direct Zalo webhook, Admin Passcode, relay opt-in và token-owner mặc định tắt. Qwen cùng các thành phần playground cũ không còn trong luồng chạy.
+Đã đồng bộ Shipbot sang kiến trúc Express Basic, Conversation, Zalo Messaging/Webhook, Form, Ops/Supplier và Call Monitoring của Test Bot. Giữ các khác biệt production có chủ đích: container và image Shipbot, cổng 2700, PostgreSQL/volume Shipbot, direct Zalo webhook, production admin API boundary, relay opt-in và token-owner mặc định tắt. Qwen cùng các thành phần playground cũ không còn trong luồng chạy.
 
 Không push, deploy, restart container, truy cập PostgreSQL production hoặc gọi Zalo/Gemini thật trong lượt này. Test Bot không bị chỉnh sửa. Thay đổi đang ở working tree của nhánh migration, chưa commit.
 
@@ -24,7 +24,7 @@ Không push, deploy, restart container, truy cập PostgreSQL production hoặc 
 - Shipbot nhận webhook trực tiếp (`ZALO_WEBHOOK_RELAY_ONLY=false`). Forward sang Test Bot mặc định tắt (`ZALO_WEBHOOK_FORWARD_ENABLED=false`).
 - `ZALO_TOKEN_OWNER=false` mặc định. Token refresh và thay đổi token chỉ được bật nếu xác nhận Shipbot là owner duy nhất.
 - AMI, ZBS sending, auto lead, DCHub snapshot và token-admin Call Monitoring đều tắt mặc định.
-- `ADMIN_PASSCODE` bắt buộc trong Compose. Nếu thiếu khi chạy production, tiến trình cảnh báo và API quản trị trả `503 ADMIN_AUTH_NOT_CONFIGURED`; API không bị mở công khai.
+- Không còn passcode quản trị trong Compose. API quản trị bị chặn ở production cho tới khi được đặt sau lớp kiểm soát truy cập tin cậy; webhook và relay giữ xác thực riêng.
 - CI chạy kiểm tra và build trên push; deploy chỉ chạy khi `workflow_dispatch` qua GitHub Environment `production`. Việc environment có reviewer bắt buộc phải được xác minh trong GitHub Settings.
 
 ## Bảo toàn thay đổi người dùng
@@ -33,7 +33,7 @@ Trước khi đồng bộ, các thay đổi chưa commit được cất tại:
 
 `stash@{0}: Preserve Shipbot user changes before architecture sync`
 
-Các chỉnh sửa chức năng liên quan như xác thực webhook trước khi relay, kiểm tra App ID, Admin Passcode và test chữ ký đã được giữ/tích hợp vào kiến trúc mới. Không đọc nội dung `.express_agent_sessions.json`. File cache này được Git theo dõi từ trước; bản thay đổi người dùng vẫn còn trong stash. `.dockerignore` loại file này khỏi Docker build context, nhưng trạng thái tracked trong Git cần xử lý riêng có kiểm soát, không tự xóa trong nhiệm vụ này.
+Các chỉnh sửa chức năng liên quan như xác thực webhook trước khi relay, kiểm tra App ID và test chữ ký đã được giữ/tích hợp vào kiến trúc mới. Không đọc nội dung `.express_agent_sessions.json`. File cache này được Git theo dõi từ trước; bản thay đổi người dùng vẫn còn trong stash. `.dockerignore` loại file này khỏi Docker build context, nhưng trạng thái tracked trong Git cần xử lý riêng có kiểm soát, không tự xóa trong nhiệm vụ này.
 
 ## Cơ sở dữ liệu và phiên
 
@@ -55,7 +55,7 @@ Các chỉnh sửa chức năng liên quan như xác thực webhook trước khi
 
 Giá trị thật không được đưa vào `.env.example` hoặc báo cáo. Đối chiếu và cấu hình trong `.env` Shipbot hiện hữu:
 
-- `APP_URL`, `ADMIN_PASSCODE`.
+- `APP_URL`.
 - `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` — giữ nguyên thông tin DB production.
 - `GEMINI_API_KEY`.
 - `ZALO_APP_ID`, `ZALO_APP_SECRET` và secret ký webhook đã xác minh; không mặc định hai secret giống nhau.

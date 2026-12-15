@@ -76,7 +76,7 @@ flowchart TD
 - [x] Phân tích ý định chốt đơn (`ACCEPT` / `DECLINE` / `ASK_INFO`), đàm phán 10% (`evaluateNegotiationOffer`) và chuyển tiếp Q&A 2 chiều.
 - [x] Thu tuần tự **SĐT người nhận $\rightarrow$ SĐT người gửi $\rightarrow$ Bên thanh toán $\rightarrow$ Thời điểm thanh toán**.
 - [x] Gửi link **VietQR động (`/pay/:trackingCode`, hỗ trợ COD)** song song với nhắn đối tác xin **SĐT Tài xế** và trả về khách để đạt **`COMPLETED`**.
-- [x] Hỗ trợ Webhook đối soát ngân hàng (`POST /api/payment/vietqr-webhook`) và khung bảo mật quản trị `ADMIN_PASSCODE` (`src/shared/access-guard.ts`).
+- [x] Hỗ trợ Webhook đối soát ngân hàng (`POST /api/payment/vietqr-webhook`) và ranh giới fail-closed cho API quản trị production (`src/shared/access-guard.ts`).
 
 ### GIAI ĐOẠN 4: Tích Hợp Tổng Đài Asterisk VoIP — ✅ ĐÃ HOÀN THÀNH
 - [x] Dialplan `[from-dce-shipbot-ivr]` & API `/api/asterisk/incoming-call` chuẩn hóa `CallerID`, chống trùng lặp 5 phút, lưu `asterisk_call_logs`.
@@ -91,7 +91,7 @@ flowchart TD
 - [ ] **5.1. Liên kết Zalo thật**: Nhắn `#ops` từ SĐT `0934691766` và `#supplier` từ SĐT `0906106066` trên Zalo OA sau deploy VPS.
 - [ ] **5.2. UAT 5–10 đơn thật**: Kiểm thử đủ nhánh (báo giá DCE +30%, DCE từ chối $\rightarrow$ CSĐT, hỏi làm rõ, chốt 4 bước + VietQR + SĐT tài xế, handover 24h).
 - [ ] **5.3. Cấu hình Thanh toán & ZNS**: Điền STK ngân hàng VietQR, Webhook SePay/Casso (`PAYMENT_WEBHOOK_SECRET`), duyệt Zalo ZNS Template ID và nạp Dialplan trên Asterisk.
-- [ ] **5.4. Bật khóa `ADMIN_PASSCODE`**: Đặt `ADMIN_PASSCODE` trong `.env` VPS sau khi kết thúc UAT.
+- [ ] **5.4. Bảo vệ API quản trị production**: Triển khai lớp xác thực perimeter hoặc VPN trước khi mở lại các endpoint quản trị.
 
 ### GIAI ĐOẠN 6 & 7: Mở Rộng Multi-Supplier, Ảnh Kiện Hàng & ERP — 📋 BACKLOG
 - [ ] **6.1. Multi-Supplier Routing**: Mở rộng danh sách nhiều nhà cung cấp Cấp 2+ theo tuyến/tỉnh/loại xe thay vì 1 CSĐT mặc định.

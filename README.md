@@ -38,10 +38,10 @@ Hệ thống AI Agent CSKH và **Master Multi-Agent Logistics Orchestrator** cho
 - Nếu khách chọn **"Thanh toán lúc gửi hàng"**, bot gửi link **VietQR động (`/pay/:trackingCode`, vẫn hỗ trợ COD)** cho khách **song song** với việc nhắn đối tác chốt đơn và xin **SĐT Tài xế** $\rightarrow$ gửi SĐT tài xế cho khách & hoàn tất (`COMPLETED`).
 - Cho phép thương lượng giảm **10%** (1 lần duy nhất, không thấp hơn sàn `baseCost * 1.1`) hoặc chuyển tiếp câu hỏi thắc mắc (`ASK_INFO`) hai chiều giữa Khách $\leftrightarrow$ Đối tác.
 
-### 5. Giao Diện Quản Trị, Simulator 3 Kênh & Bảo Mật `ADMIN_PASSCODE`
+### 5. Giao Diện Quản Trị, Simulator 3 Kênh & Ranh Giới Truy Cập
 - **Giao diện chính (`/`)**: Chat AI Web, Phiếu vận đơn trực quan (`WaybillCard`), **CRM Khách Zalo** (lọc hội thoại theo từng phiên 24h), **Điều phối Live 3 Kênh** (`DispatchMonitorModal`), cấu hình **Zalo OA** & lịch sử đơn.
 - **Simulator 3 Kênh (`/playground.html`)**: Mô phỏng trực tiếp chu trình 15 trạng thái giữa Khách hàng $\leftrightarrow$ AI CSKH $\leftrightarrow$ DCE $\leftrightarrow$ CSĐT kèm sơ đồ State Machine (Mermaid), dịch thuật và nhập giọng nói (`gemini-3.5-transcribe` / `gemini-2.5-flash-lite`).
-- **Bảo vệ API quản trị nhẹ (`ADMIN_PASSCODE`)**: Khi đặt biến `ADMIN_PASSCODE` trong `.env`, [`src/shared/access-guard.ts`](src/shared/access-guard.ts) tự yêu cầu đăng nhập ([`AdminAuthModal.tsx`](src/frontend/components/AdminAuthModal.tsx)) cho các endpoint nhạy cảm (`/api/crm/*`, `/api/dispatch/*`, `/api/orders`, `/api/config/*`, `/api/ops/*`, `/api/pricing/routes*`, `/api/zalo/oauth/*`, `/api/db/*`); khi để trống `ADMIN_PASSCODE` sẽ mở để thuận tiện UAT.
+- **API quản trị production đóng mặc định**: [`src/shared/access-guard.ts`](src/shared/access-guard.ts) từ chối các endpoint nhạy cảm trong production. Chỉ mở lại sau khi triển khai lớp xác thực đáng tin cậy ở reverse proxy hoặc mạng riêng; môi trường local/development vẫn dùng được để kiểm thử.
 
 ---
 
@@ -108,7 +108,7 @@ DCE_shipbot/
     │   └── playground/                # routes.ts, service.ts, types.ts
     ├── orchestrator/                  # stateMachine.ts, coordinator.ts, routes.ts
     ├── modules/                       # asterisk, booking, conversation, customer, handover, payment, portal, pricing, supplier, zalo
-    └── frontend/                      # App.tsx, components/ (DispatchMonitorModal, AdminAuthModal, CrmModal...), playground/, utils/
+    └── frontend/                      # App.tsx, components/ (DispatchMonitorModal, CrmModal...), playground/, utils/
 ```
 
 ---
@@ -123,7 +123,6 @@ PORT=2700
 HOST=0.0.0.0
 NODE_ENV=production
 APP_URL="https://ai.dichung.vn"
-ADMIN_PASSCODE=""
 
 # --- GEMINI AI ---
 GEMINI_API_KEY="your_gemini_api_key_here"
@@ -169,7 +168,7 @@ npm start
 
 | Nhóm | Endpoint | Quyền | Chức năng |
 | :--- | :--- | :---: | :--- |
-| **System / Auth** | `GET /api/health`, `GET /api/auth/status`, `POST /api/auth/verify` | Public | Kiểm tra tình trạng server & xác thực `ADMIN_PASSCODE` |
+| **System** | `GET /api/health` | Public | Kiểm tra tình trạng server |
 | **Chat & Webhook** | `POST /api/zalo/webhook`, `POST /api/express-agent/playground`, `POST /api/asterisk/incoming-call`, `POST /api/payment/vietqr-webhook` | Public | Chat thử nghiệm Express Agent, Webhook Zalo OA, Asterisk VoIP & SePay/Casso |
 | **Portals 1-Click** | `GET /quote/:trackingCode`, `POST /api/orders/:trackingCode/quote`, `GET /pay/:trackingCode`, `POST /api/orders/:trackingCode/payment` | Public | Form nhập giá đối tác (+30%) & cổng thanh toán VietQR/COD |
 | **Simulator** | `POST /api/chatbot/*` (`/customer`, `/staff`, `/customer-quote-response`, `/extract-*`, `/translate`, `/transcribe`) | Public | Các endpoint phục vụ giao diện Simulator 3 kênh (`/playground.html`) |
@@ -177,7 +176,7 @@ npm start
 | **CRM & Orders** | `/api/crm/*`, `GET/POST/DELETE /api/orders`, `POST /api/orders/notify-ops` | Protected | Danh bạ khách Zalo, lịch sử theo phiên 24h, bật/tắt AI & quản lý đơn |
 | **Config & DB** | `/api/config/*`, `/api/ops/*`, `/api/pricing/routes*`, `/api/zalo/oauth/*`, `/api/zalo/status`, `/api/db/*`, `/api/asterisk/calls` | Protected | Cấu hình động Ops/Supplier/VietQR/ZNS, OAuth PKCE & xem DB |
 
-> *Ghi chú*: Các endpoint **Protected** chỉ yêu cầu header `x-admin-passcode` hoặc `Authorization: Bearer <ADMIN_PASSCODE>` khi biến môi trường `ADMIN_PASSCODE` khác rỗng.
+> *Ghi chú*: Các API quản trị bị từ chối ở production cho đến khi được đặt sau lớp kiểm soát truy cập đáng tin cậy. Webhook và cổng quote/payment giữ cơ chế xác thực riêng.
 
 ---
 

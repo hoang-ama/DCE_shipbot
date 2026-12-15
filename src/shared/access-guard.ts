@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { liveZalo, tokenMode, databaseEnabled, adminPasscode } from '../config/env';
+import { liveZalo, tokenMode, databaseEnabled } from '../config/env';
 import { runtime } from '../config/runtime';
 
 export function constantTimeEquals(a: string, b: string): boolean {
@@ -10,9 +10,6 @@ export function constantTimeEquals(a: string, b: string): boolean {
 }
 
 export function validateConfiguration() {
-  if (process.env.NODE_ENV === 'production' && !adminPasscode) {
-    console.warn('[Config] ADMIN_PASSCODE is missing. Admin APIs are locked.');
-  }
   if (!['disabled', 'access_only', 'local_owner'].includes(tokenMode)) {
     throw new Error('Unknown runtime.zalo.tokenMode');
   }
@@ -30,25 +27,7 @@ export function validateConfiguration() {
   }
 }
 
-export function extractAdminPasscodeFromRequest(req: Request): string {
-  const headerPass = req.get('x-admin-passcode') || req.get('x-admin-key') || '';
-  if (headerPass) return headerPass.trim();
-  const auth = req.get('authorization') || '';
-  if (auth.toLowerCase().startsWith('bearer ')) {
-    return auth.slice(7).trim();
-  }
-  const queryPass = typeof req.query.passcode === 'string' ? req.query.passcode : '';
-  return queryPass.trim();
-}
-
-export function isAdminAuthorized(req: Request): boolean {
-  if (!adminPasscode) return true;
-  const supplied = extractAdminPasscodeFromRequest(req);
-  if (!supplied) return false;
-  return constantTimeEquals(supplied, adminPasscode);
-}
-
-function requiresAdminAuth(pathNormalized: string): boolean {
+function isSensitiveAdminPath(pathNormalized: string): boolean {
   if (
     pathNormalized.startsWith('/api/crm') ||
     pathNormalized.startsWith('/api/config') ||
@@ -83,6 +62,34 @@ function requiresAdminAuth(pathNormalized: string): boolean {
   return false;
 }
 
+/**
+ * Protect administrator APIs and the administrator landing pages in production.
+ * The Basic Auth challenge on `/` lets the browser authenticate before the
+ * frontend starts its same-origin API requests.
+ * Public webhook, health and customer portal endpoints retain their existing
+ * access behavior.
+ */
+function isAdminProtectedPath(pathNormalized: string): boolean {
+  return isSensitiveAdminPath(pathNormalized) ||
+    pathNormalized === '/' ||
+    pathNormalized === '/index.html' ||
+    pathNormalized === '/call-monitoring';
+}
+
+function readBasicCredentials(header: string | undefined): { username: string; password: string } | null {
+  const match = /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(header || '');
+  if (!match) return null;
+
+  // Base64 decoding may produce malformed input; only accept user:password.
+  const decoded = Buffer.from(match[1], 'base64').toString('utf8');
+  const separator = decoded.indexOf(':');
+  if (separator < 1) return null;
+  return {
+    username: decoded.slice(0, separator),
+    password: decoded.slice(separator + 1),
+  };
+}
+
 export function accessGuard(
   req: Request,
   res: Response,
@@ -99,18 +106,28 @@ export function accessGuard(
     });
   }
 
-  if (requiresAdminAuth(p) && !adminPasscode && process.env.NODE_ENV === 'production') {
-    return res.status(503).json({
-      error: 'ADMIN_AUTH_NOT_CONFIGURED',
-      message: 'API quản trị đang khóa vì chưa cấu hình ADMIN_PASSCODE.',
-    });
-  }
+  if (process.env.NODE_ENV === 'production' && isAdminProtectedPath(p)) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Vary', 'Authorization');
 
-  if (adminPasscode && requiresAdminAuth(p) && !isAdminAuthorized(req)) {
-    return res.status(401).json({
-      error: 'ADMIN_AUTH_REQUIRED',
-      message: 'Cần xác thực mật khẩu quản trị (ADMIN_PASSCODE) để truy cập mục này.',
-    });
+    const expectedUser = process.env.ADMIN_BASIC_AUTH_USER || '';
+    const expectedPassword = process.env.ADMIN_BASIC_AUTH_PASSWORD || '';
+    if (!expectedUser || expectedUser.includes(':') || expectedPassword.length < 16) {
+      // Fail closed: never expose administrator endpoints if configuration is missing.
+      return res.status(503).json({
+        error: 'ADMIN_BASIC_AUTH_NOT_CONFIGURED',
+        message: 'Chưa cấu hình tài khoản quản trị hợp lệ.',
+      });
+    }
+
+    const provided = readBasicCredentials(req.get('authorization'));
+    const authorized = provided !== null &&
+      constantTimeEquals(provided.username, expectedUser) &&
+      constantTimeEquals(provided.password, expectedPassword);
+    if (!authorized) {
+      res.setHeader('WWW-Authenticate', 'Basic realm="DCE Shipbot Admin", charset="UTF-8"');
+      return res.status(401).json({ error: 'ADMIN_AUTH_REQUIRED' });
+    }
   }
 
   next();

@@ -13,7 +13,7 @@
 | **Frontend** | **React 19 + TypeScript + Vite 8 + Tailwind CSS v4** | Thư mục `src/frontend/`. Build đa trang: `index.html` (Web CRM & Ops), `playground.html` (Simulator 3 kênh), `dichung.html`. |
 | **AI & Multi-Agent** | **Google Gemini (`@google/genai`) + Rule Engine** | `gemini-2.5-flash-lite`, `gemini-2.5-flash`, `gemini-3.5-transcribe` kèm rule fallback offline khi thiếu `GEMINI_API_KEY`. |
 | **Database** | **PostgreSQL (`pg` Pool)** | Migration tại `src/database/migrations/001_express.sql`, tự động khôi phục khi boot trong `src/database/bootstrap.ts`. |
-| **Kênh & Điều phối** | **Zalo OA OpenAPI v4 + Asterisk VoIP + VietQR** | PKCE OAuth (`refresh` trước hạn 18h), Phiên 24h cố định, Quote-Reply đa đơn (`order_dispatch_threads`), bảo mật tùy chọn `ADMIN_PASSCODE`. |
+| **Kênh & Điều phối** | **Zalo OA OpenAPI v4 + Asterisk VoIP + VietQR** | PKCE OAuth (`refresh` trước hạn 18h), Phiên 24h cố định, Quote-Reply đa đơn (`order_dispatch_threads`), API quản trị production đóng mặc định cho tới khi có lớp truy cập tin cậy. |
 
 ---
 
@@ -44,12 +44,12 @@
 ```text
 server.ts                            # Entrypoint HTTP: /api/chat, /api/zalo/webhook, /api/dispatch, Vite dev & dist/ prod fallback
 ├── src/config/
-│   ├── env.ts                       # PORT, HOST (0.0.0.0), ADMIN_PASSCODE, GEMINI_API_KEY, DATABASE_URL, ZALO_*
+│   ├── env.ts                       # PORT, HOST (0.0.0.0), GEMINI_API_KEY, DATABASE_URL, ZALO_*
 │   ├── runtime.ts                   # Cấu hình động Zalo/Chatbot/Supplier/Payment/Asterisk
 │   ├── chatbot-ai.ts & paths.ts
 ├── src/shared/
-│   ├── access-guard.ts              # Middleware kiểm tra ADMIN_PASSCODE trên các endpoint quản trị
-│   ├── system-routes.ts             # GET /api/health, GET /api/auth/status, POST /api/auth/verify
+│   ├── access-guard.ts              # Chặn endpoint quản trị ở production cho tới khi có lớp truy cập tin cậy
+│   ├── system-routes.ts             # GET /api/health
 │   ├── service-menu.ts              # GROUP_MENU & GROUP_CHOICES (kênh Web)
 │   ├── types.ts & shipment-format.ts
 │   └── data/vnAdministrative.ts     # Từ điển địa chính 63 tỉnh thành & geocoding
@@ -75,9 +75,9 @@ server.ts                            # Entrypoint HTTP: /api/chat, /api/zalo/web
 │   └── payment/ & asterisk/         # VietQR (/pay), Webhook ngân hàng, Asterisk VoIP -> Zalo ZNS/24h session
 └── src/frontend/
     ├── App.tsx, main.tsx, index.css
-    ├── components/                  # Header, ChatPanel, WaybillCard, CrmModal (lọc phiên 24h), DispatchMonitorModal, AdminAuthModal, ZaloStatusModal, OrderHistoryModal
+    ├── components/                  # Header, ChatPanel, WaybillCard, CrmModal (lọc phiên 24h), DispatchMonitorModal, ZaloStatusModal, OrderHistoryModal
     ├── playground/                  # Simulator 3 kênh (/playground.html) + StateTracker + MermaidModal
-    └── utils/                       # auth.ts (interceptor x-admin-passcode), logistics.ts, pricingEngine.ts
+    └── utils/                       # logistics.ts, pricingEngine.ts
 ```
 
 ---
@@ -87,10 +87,10 @@ server.ts                            # Entrypoint HTTP: /api/chat, /api/zalo/web
 - **Đã hoàn thành**:
   - Tách module hoàn chỉnh Server (`src/modules`), AI Sub-Agents (`src/chatbot/agents`), Master Orchestrator (`src/orchestrator`), Database (`src/database`).
   - Động cơ tính giá chuẩn `RAG Pricing Engine` (`src/modules/pricing/engine.ts`), Portal `/quote/:code`, `/pay/:code`, Webhook VietQR & Asterisk VoIP.
-  - Phiên 24h cố định, Alias Zalo Handover, Waterfall 2 cấp `DCE -> CSĐT` (+30% Margin), Quote-Reply đa đơn, UI Điều phối Live & Khung bảo mật `ADMIN_PASSCODE`.
+  - Phiên 24h cố định, Alias Zalo Handover, Waterfall 2 cấp `DCE -> CSĐT` (+30% Margin), Quote-Reply đa đơn, UI Điều phối Live; API quản trị production đóng mặc định.
 - **Tiếp theo (Checklist triển khai)**:
   1. Liên kết `#ops` (`0934691766`) và `#supplier` (`0906106066`) trên môi trường production & chạy UAT đơn thật.
-  2. Cấu hình tài khoản ngân hàng VietQR thật, Webhook SePay/Casso, Zalo ZNS Template ID & bật `ADMIN_PASSCODE` trong `.env` VPS.
+  2. Cấu hình tài khoản ngân hàng VietQR thật, Webhook SePay/Casso, Zalo ZNS Template ID và lớp truy cập tin cậy cho API quản trị production.
   3. Mở rộng **Multi-Supplier Routing** theo tuyến/loại xe và kết nối API đồng bộ **DC Hub Portal** (`portal.dichung.vn`) + báo cáo KPI.
 
 ---
