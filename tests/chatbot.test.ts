@@ -56,7 +56,7 @@ test('Shipbot environment defaults are validated at their configured source', ()
   }
   assert.match(compose, /^      ZALO_TOKEN_OWNER: \$\{ZALO_TOKEN_OWNER:-false\}$/m);
   assert.match(compose, /^      ZALO_WEBHOOK_SIGNATURE_SECRET: \$\{ZALO_WEBHOOK_SIGNATURE_SECRET:-\}$/m);
-  assert.match(compose, /^      CALL_MONITORING_AMI_ENABLED: \$\{CALL_MONITORING_AMI_ENABLED:-false\}$/m);
+  assert.match(compose, /^      CALL_MONITORING_AMI_ENABLED: \$\{CALL_MONITORING_AMI_ENABLED:-true\}$/m);
   assert.match(compose, /^      ZALO_WEBHOOK_FORWARD_ENABLED: \$\{ZALO_WEBHOOK_FORWARD_ENABLED:-true\}$/m);
   assert.match(runtimeConfig, /live:\s*false/u);
   assert.equal(databaseEnabled, Boolean(process.env.DATABASE_URL?.trim()));
