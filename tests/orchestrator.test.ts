@@ -166,7 +166,7 @@ test('Dispatch +30% margin & DCE -> CSDT waterfall fallback + multi-order disamb
   assert.ok(csdtQuote.customerMessage?.includes('1.300.000'));
 });
 
-test('Post-quote 4-step phone/payment + parallel VietQR + driver phone completion', async () => {
+test('Post-quote acceptance sends a payment link once without reopening phone collection', async () => {
   inMemoryOrders.length = 0;
   supplierState.dceOpsUserId = 'dce-ops-2';
   inMemoryOrders.push({
@@ -196,56 +196,32 @@ test('Post-quote 4-step phone/payment + parallel VietQR + driver phone completio
     messageText: 'Ok chốt đơn đi em',
     skipZaloSend: true,
   });
-  assert.equal(accept.status, 'COLLECTING_RECIPIENT_PHONE');
 
-  const recv = await handleCustomerZaloWorkflow({
+  const order = inMemoryOrders[0];
+  assert.equal(accept.status, 'QUOTED_WAITING_CUSTOMER');
+  assert.equal(order.status, 'accepted');
+  assert.equal(order.workflowState, 'QUOTED_WAITING_CUSTOMER');
+  assert.equal(order.paymentMethod, 'vietqr');
+  assert.equal(order.paymentStatus, 'pending');
+  assert.equal(order.shippingInfo?.postQuoteConversationMode, 'payment_link_sent');
+  assert.ok(accept.customerMessage?.includes('/pay/DCE-2711-8888'));
+  assert.equal(accept.partnerMessage, undefined);
+  assert.equal(order.customerPhone, undefined);
+  assert.equal(order.shippingInfo?.receiver?.phone, undefined);
+
+  const followUp = await handleCustomerZaloWorkflow({
     userIds: ['cust-flow'],
     primaryUserId: 'cust-flow',
     chatSessionId: 'CHAT-2711-8888',
     messageText: 'SĐT nhận 0912345678',
     skipZaloSend: true,
   });
-  assert.equal(recv.status, 'COLLECTING_SENDER_PHONE');
 
-  const snd = await handleCustomerZaloWorkflow({
-    userIds: ['cust-flow'],
-    primaryUserId: 'cust-flow',
-    chatSessionId: 'CHAT-2711-8888',
-    messageText: '0987654321',
-    skipZaloSend: true,
-  });
-  assert.equal(snd.status, 'COLLECTING_PAYMENT_PARTY');
-
-  const party = await handleCustomerZaloWorkflow({
-    userIds: ['cust-flow'],
-    primaryUserId: 'cust-flow',
-    chatSessionId: 'CHAT-2711-8888',
-    messageText: 'Người gửi thanh toán',
-    skipZaloSend: true,
-  });
-  assert.equal(party.status, 'COLLECTING_PAYMENT_TIME');
-
-  const timing = await handleCustomerZaloWorkflow({
-    userIds: ['cust-flow'],
-    primaryUserId: 'cust-flow',
-    chatSessionId: 'CHAT-2711-8888',
-    messageText: 'Thanh toán lúc gửi hàng',
-    skipZaloSend: true,
-  });
-  assert.equal(timing.status, 'WAITING_DRIVER_PHONE_DCE');
-  assert.ok(timing.customerMessage?.includes('/pay/DCE-2711-8888'));
-  assert.ok(timing.partnerMessage?.includes('Khách chốt, anh/chị đi đơn cho em nhé'));
-
-  // DCE sends driver phone (auto-matched single pending order) -> COMPLETED!
-  const driver = await handlePartnerZaloMessage({
-    userIds: ['dce-ops-2'],
-    primaryUserId: 'dce-ops-2',
-    messageText: 'Tài xế 0909888777',
-    skipZaloSend: true,
-  });
-  assert.equal(driver.status, 'COMPLETED');
-  assert.equal(inMemoryOrders[0].driverPhone, '0909888777');
-  assert.ok(driver.customerMessage?.includes('0909888777'));
+  assert.equal(followUp.status, 'QUOTED_WAITING_CUSTOMER');
+  assert.equal(followUp.customerMessage, undefined);
+  assert.equal(order.customerPhone, undefined);
+  assert.equal(order.shippingInfo?.receiver?.phone, undefined);
+  assert.equal(order.shippingInfo?.postQuoteConversationMode, 'payment_link_sent');
 });
 
 test('timing-safe secret comparison remains available for webhook relay authentication', () => {

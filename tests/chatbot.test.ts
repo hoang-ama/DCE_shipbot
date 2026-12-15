@@ -34,18 +34,31 @@ test('price engine uses source calculator', () => { assert.equal(parseVietnamese
 test('safe defaults do not send Zalo when no local token pair has been loaded', async () => { validateConfiguration(); assert.equal(await sendZaloOAReply('test','hello'),false); });
 
 
-test('environment template keeps Shipbot production secrets explicit and live effects disabled by default', () => {
+test('Shipbot environment defaults are validated at their configured source', () => {
   const content = readFileSync(new URL('../.env.example', import.meta.url), 'utf8');
-  const keys = [...content.matchAll(/^([A-Z_]+)=/gm)].map(match => match[1]);
+  const compose = readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8');
+  const runtimeConfig = readFileSync(new URL('../src/config/runtime.ts', import.meta.url), 'utf8');
+  const keys = [...content.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map(match => match[1]);
+
   assert.ok(!keys.includes('ADMIN_PASSCODE'));
   assert.ok(!keys.includes('ADMIN_API_KEY'));
   assert.ok(keys.includes('APP_URL'));
-  assert.ok(keys.includes('ZALO_TOKEN_OWNER'));
-  assert.ok(keys.includes('ZALO_WEBHOOK_SIGNATURE_SECRET'));
-  assert.ok(keys.includes('CALL_MONITORING_AMI_ENABLED'));
-  assert.match(content, /^ZALO_TOKEN_OWNER=false$/m);
-  assert.match(content, /^ZALO_WEBHOOK_RELAY_SECRET=$/m);
-  assert.doesNotMatch(content, /^ZALO_WEBHOOK_FORWARD_(?:ENABLED|URL)=/m);
+  assert.ok(keys.includes('ZALO_WEBHOOK_RELAY_SECRET'));
+
+  // These values are owned by Shipbot Compose or runtime defaults, not duplicated in .env.example.
+  for (const key of [
+    'ZALO_TOKEN_OWNER',
+    'ZALO_WEBHOOK_SIGNATURE_SECRET',
+    'CALL_MONITORING_AMI_ENABLED',
+    'ZALO_WEBHOOK_FORWARD_ENABLED',
+  ]) {
+    assert.ok(!keys.includes(key), `${key} should not be duplicated in .env.example`);
+  }
+  assert.match(compose, /^      ZALO_TOKEN_OWNER: \$\{ZALO_TOKEN_OWNER:-false\}$/m);
+  assert.match(compose, /^      ZALO_WEBHOOK_SIGNATURE_SECRET: \$\{ZALO_WEBHOOK_SIGNATURE_SECRET:-\}$/m);
+  assert.match(compose, /^      CALL_MONITORING_AMI_ENABLED: \$\{CALL_MONITORING_AMI_ENABLED:-false\}$/m);
+  assert.match(compose, /^      ZALO_WEBHOOK_FORWARD_ENABLED: \$\{ZALO_WEBHOOK_FORWARD_ENABLED:-true\}$/m);
+  assert.match(runtimeConfig, /live:\s*false/u);
   assert.equal(databaseEnabled, Boolean(process.env.DATABASE_URL?.trim()));
   assert.equal(runtime.zalo.live, false);
 });
