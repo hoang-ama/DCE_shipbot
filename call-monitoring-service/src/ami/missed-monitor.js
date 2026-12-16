@@ -223,5 +223,21 @@ export class MissedCallMonitor {
     this.status.currentlyActive = 0;
   }
 
+  pauseProcessing() {
+    const count = this.calls.size;
+    for (const call of this.calls.values()) {
+      clearTimeout(call.timer);
+      clearTimeout(call.staleTimer);
+    }
+    this.calls.clear();
+    this.channelToCall.clear();
+    this.linkedToCall.clear();
+    this.status.currentlyActive = 0;
+    if (count) {
+      this.emit('system', `Đã tạm dừng xử lý AMI; đã bỏ theo dõi ${count} cuộc gọi đang diễn ra mà không phân loại MISSED.`);
+    }
+    return { clearedCalls: count };
+  }
+
   stop() { this.resetOnDisconnect(); }
 }

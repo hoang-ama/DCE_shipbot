@@ -2,9 +2,10 @@ import express, { Router, type Request, type Response } from 'express';
 
 interface EmbeddedCallMonitoring {
   getHealth(): Record<string, unknown> & { ok?: boolean };
-  getStatus(): Record<string, unknown>;
+  getStatus(): Record<string, unknown> & { ami?: Record<string, unknown> };
   getEvents(): Record<string, unknown>;
   setZbsEnabled(enabled: boolean): { enabled: boolean };
+  setAmiProcessingEnabled(enabled: boolean): Promise<{ enabled: boolean }>;
   checkZbsStatus(): Promise<Record<string, unknown>>;
   tokenAdmin: {
     publicStatus(): Record<string, unknown>;
@@ -44,6 +45,29 @@ export function createCallMonitoringRouter(service: EmbeddedCallMonitoring) {
         return res.status(409).json({ success: false, error: 'ZBS_CONFIGURATION_INVALID' });
       }
       return res.status(500).json({ success: false, error: 'ZBS_STATE_UPDATE_FAILED' });
+    }
+  });
+  router.post('/ami/processing', (req, res, next) => {
+    express.json({ limit: '2kb' })(req, res, error => {
+      if (!error) return next();
+      const tooLarge = error?.type === 'entity.too.large';
+      return res.status(tooLarge ? 413 : 400).json({ error: tooLarge ? 'REQUEST_TOO_LARGE' : 'INVALID_JSON' });
+    });
+  }, async (req, res) => {
+    const enabled = req.body?.enabled;
+    if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'INVALID_ENABLED_VALUE' });
+    try {
+      return res.json({ success: true, ...await service.setAmiProcessingEnabled(enabled) });
+    } catch (error: any) {
+      const currentAmi = service.getStatus().ami;
+      return res.status(500).json({
+        success: false,
+        enabled: typeof currentAmi?.processingEnabled === 'boolean'
+          ? currentAmi.processingEnabled : false,
+        error: error?.code === 'AMI_PROCESSING_STATE_PERSISTENCE_FAILED'
+          ? 'AMI_PROCESSING_STATE_PERSISTENCE_FAILED'
+          : 'AMI_PROCESSING_STATE_UPDATE_FAILED',
+      });
     }
   });
   router.get('/admin/zalo/status', (_req, res) => res.json(service.tokenAdmin.publicStatus()));

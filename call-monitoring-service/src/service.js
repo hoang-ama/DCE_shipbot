@@ -17,6 +17,7 @@ import { CallOrchestrator } from './workflow/call-orchestrator.js';
 import { createTokenAdmin } from './admin/token-admin.js';
 import { SmsServiceMonitor } from './sms-service-monitor.js';
 import { createZbsRuntimeState } from './state/zbs-runtime-state.js';
+import { createAmiProcessingState } from './state/ami-processing-state.js';
 import { validateZbsLiveConfig } from './config-core.js';
 
 /** @param {{ config: any, onUpdateTokens?: ((pair: any) => Promise<any>) | null, getZbsHealthToken?: (() => Promise<any>) | null }} options */
@@ -58,6 +59,13 @@ export function createCallMonitoringService({ config, onUpdateTokens = null, get
     defaultEnabled: config.zbsEnabled,
     emit,
   });
+  const amiProcessingState = createAmiProcessingState({
+    file: path.join(dirname(config.sendLedgerFile), 'ami-processing-state.json'),
+    defaultEnabled: config.amiEnabled,
+    emit,
+  });
+  let amiProcessingEnabled = amiProcessingState.getEnabled();
+  let amiProcessingQueue = Promise.resolve();
   try {
     const savedEnabled = zbsRuntimeState.getEnabled();
     if (savedEnabled) validateZbsLiveConfig(config);
@@ -77,8 +85,12 @@ export function createCallMonitoringService({ config, onUpdateTokens = null, get
     onIncoming: call => orchestrator.onIncoming(call),
     onFinished: call => orchestrator.onFinished(call),
   });
+  orchestrator.setProcessingEnabled(amiProcessingEnabled);
   const ami = new AmiClient({
-    config, onEvent: event => missed.onEvent(event),
+    config, onEvent: event => {
+      if (!amiProcessingEnabled) return;
+      missed.onEvent(event);
+    },
     onDisconnect: () => { missed.resetOnDisconnect(); orchestrator.onDisconnect(); }, emit,
   });
   const tunnel = new AmiTunnelManager({ config, emit });
@@ -98,7 +110,7 @@ export function createCallMonitoringService({ config, onUpdateTokens = null, get
   }
   function getStatus() {
     return {
-      hotline: config.hotline, ami: ami.status, tunnel: tunnel.status,
+      hotline: config.hotline, ami: { ...ami.status, processingEnabled: amiProcessingEnabled }, tunnel: tunnel.status,
       calls: missed.status, zbs: zbs.status, lead: leads.status,
       workflow: orchestrator.status, token: tokens.status,
       smsGateway: smsMonitor.publicStatus, tokenAdmin: tokenAdmin.publicStatus(),
@@ -134,6 +146,39 @@ export function createCallMonitoringService({ config, onUpdateTokens = null, get
       }
     }
     return { enabled: zbs.status.enabled };
+  }
+
+  function setAmiProcessingEnabled(enabled) {
+    if (typeof enabled !== 'boolean') return Promise.reject(new TypeError('enabled must be a boolean'));
+    const update = amiProcessingQueue.then(() => {
+      if (enabled === amiProcessingEnabled) return { enabled: amiProcessingEnabled };
+      if (!enabled) {
+        amiProcessingEnabled = false;
+        orchestrator.setProcessingEnabled(false);
+        missed.pauseProcessing();
+        try {
+          amiProcessingState.setEnabled(false);
+        } catch (error) {
+          error.code = 'AMI_PROCESSING_STATE_PERSISTENCE_FAILED';
+          emit('error', 'Đã tạm dừng xử lý AMI nhưng không lưu được trạng thái bền vững.');
+          throw error;
+        }
+        emit('system', 'Đã tạm dừng xử lý nghiệp vụ AMI; kết nối và heartbeat AMI vẫn hoạt động.');
+      } else {
+        try {
+          amiProcessingState.setEnabled(true);
+        } catch (error) {
+          error.code = 'AMI_PROCESSING_STATE_PERSISTENCE_FAILED';
+          throw error;
+        }
+        amiProcessingEnabled = true;
+        orchestrator.setProcessingEnabled(true);
+        emit('system', 'Đã bật xử lý sự kiện AMI cho các cuộc gọi mới; không reconnect AMI.');
+      }
+      return { enabled: amiProcessingEnabled };
+    });
+    amiProcessingQueue = update.catch(() => undefined);
+    return update;
   }
 
   async function start() {
@@ -173,5 +218,5 @@ export function createCallMonitoringService({ config, onUpdateTokens = null, get
       try { await task(); } catch (error) { emit('error', `${name} stop failed: ${error?.message || error}`); }
     }
   }
-  return { start, stop, getStatus, getEvents, getHealth, tokenAdmin, setZbsEnabled, checkZbsStatus };
+  return { start, stop, getStatus, getEvents, getHealth, tokenAdmin, setZbsEnabled, setAmiProcessingEnabled, checkZbsStatus };
 }

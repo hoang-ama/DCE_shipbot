@@ -41,25 +41,24 @@ async function main() {
     config: callMonitoringConfig,
     onUpdateTokens: (pair: SharedTokenPair) => updateSharedTokens(pair, 'manual'),
     getZbsHealthToken: async () => {
-      if (!databaseState.dbPool ||
-          sharedTokenStatus.state !== 'SYNCED' ||
-          sharedTokenStatus.databaseSaved !== true ||
-          sharedTokenStatus.portalSaved !== true) return null;
+      if (!databaseState.dbPool) return null;
 
       const { rows } = await databaseState.dbPool.query(
-        "SELECT access_token FROM zalo_auth WHERE id = 'default' LIMIT 1"
+        "SELECT access_token, updated_at FROM zalo_auth WHERE id = 'default' LIMIT 1"
       );
-      const accessToken = rows[0]?.access_token;
-      if (!accessToken ||
-          accessToken !== tokenState.currentZaloAccessToken ||
-          String(tokenState.oaId) !== String(callMonitoringConfig.smsServiceZaloOa)) return null;
+      const saved = rows[0];
+      const accessToken = typeof saved?.access_token === 'string' ? saved.access_token.trim() : '';
+      const oaId = String(callMonitoringConfig.smsServiceZaloOa || '').trim();
+      const updatedAtMs = saved?.updated_at ? new Date(saved.updated_at).getTime() : NaN;
+      if (!accessToken || !/^\d{15,22}$/.test(oaId) || !Number.isFinite(updatedAtMs)) return null;
+      if (tokenState.currentZaloAccessToken && accessToken !== tokenState.currentZaloAccessToken) return null;
+      if (tokenState.oaId && String(tokenState.oaId) !== oaId) return null;
 
       return {
         accessToken,
-        oaId: tokenState.oaId,
-        updatedAt: sharedTokenStatus.lastUpdatedAt,
+        oaId,
+        updatedAt: new Date(updatedAtMs).toISOString(),
         databaseSaved: true,
-        portalSaved: true,
       };
     },
   });

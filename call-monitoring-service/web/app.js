@@ -10,6 +10,9 @@ let zbsCheckRunning = false;
 let zbsEnabled = null;
 let zbsStateGeneration = 0;
 let zbsHealthGeneration = 0;
+let amiProcessingEnabled = null;
+let amiProcessingUpdating = false;
+let amiProcessingGeneration = 0;
 const zbsHealthLabels = {
   ONLINE: 'Sẵn sàng',
   UNVERIFIED: 'Chưa xác minh',
@@ -20,6 +23,16 @@ function renderAmiStatus(authenticated, serverOffline = false) {
   const state = serverOffline ? 'error' : authenticated === true ? 'online' : authenticated === false ? 'error' : 'unverified';
   $('ami').textContent = serverOffline ? 'Mất kết nối server' : authenticated === true ? 'Online' : authenticated === false ? 'Offline' : 'Chưa xác minh';
   $('amiStatusDot').className = `status-indicator ${state}`;
+}
+function renderAmiProcessing(enabled) {
+  amiProcessingEnabled = typeof enabled === 'boolean' ? enabled : null;
+  $('amiProcessingToggle').classList.toggle('enabled', enabled === true);
+  $('amiProcessingToggle').closest('.ami-status-card')?.classList.toggle('processing-enabled', enabled === true);
+  $('amiProcessingState').textContent = enabled === true ? 'Đang xử lý' : enabled === false ? 'Tạm dừng' : 'Chưa xác minh';
+  const button = $('amiProcessingToggle');
+  button.classList.toggle('enabled', enabled === true);
+  button.setAttribute('aria-checked', String(enabled === true));
+  button.disabled = amiProcessingUpdating || typeof enabled !== 'boolean';
 }
 function renderZbsHealth(health = {}) {
   const state = Object.hasOwn(zbsHealthLabels, health.state) ? health.state : 'UNVERIFIED';
@@ -69,6 +82,7 @@ function renderPhones(rows) {
 async function refresh() {
   const zbsGeneration = zbsStateGeneration;
   const healthGeneration = zbsHealthGeneration;
+  const amiGeneration = amiProcessingGeneration;
   try {
     const [sr, er] = await Promise.all([
       apiFetch('/call-monitoring/api/status', { cache: 'no-store' }),
@@ -78,6 +92,7 @@ async function refresh() {
     const s = await sr.json();
     const evts = (await er.json()).events || [];
     renderAmiStatus(s.ami?.authenticated);
+    if (amiGeneration === amiProcessingGeneration && !amiProcessingUpdating) renderAmiProcessing(s.ami?.processingEnabled);
     if (zbsGeneration === zbsStateGeneration && !zbsUpdating) renderZbsState(s.zbs?.enabled);
     $('leadMode').textContent = s.lead?.enabled ? 'LIVE' : 'DRY RUN';
     $('leadCreated').textContent = String(s.lead?.created ?? 0);
@@ -136,10 +151,43 @@ async function refresh() {
     }
     $('amierror').textContent = error.message;
     if (zbsGeneration === zbsStateGeneration && !zbsUpdating) renderZbsState(null);
+    if (amiGeneration === amiProcessingGeneration && !amiProcessingUpdating) renderAmiProcessing(null);
   }
 }
 setInterval(refresh, 1500);
 void refresh();
+
+$('amiProcessingToggle').addEventListener('click', async () => {
+  if (amiProcessingUpdating || typeof amiProcessingEnabled !== 'boolean') return;
+  const requestedEnabled = !amiProcessingEnabled;
+  amiProcessingUpdating = true;
+  amiProcessingGeneration++;
+  $('amiProcessingToggle').disabled = true;
+  $('amiProcessingFeedback').textContent = 'Đang cập nhật…';
+  try {
+    const response = await apiFetch('/call-monitoring/api/ami/processing', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: requestedEnabled }),
+      cache: 'no-store',
+    });
+    const result = await response.json();
+    if (typeof result.enabled === 'boolean') renderAmiProcessing(result.enabled);
+    if (!response.ok || !result.success || typeof result.enabled !== 'boolean') {
+      throw new Error(result.error || `HTTP ${response.status}`);
+    }
+    $('amiProcessingFeedback').textContent = result.enabled
+      ? 'Đã bật xử lý cuộc gọi mới.'
+      : 'Đã tạm dừng xử lý. Kết nối AMI vẫn hoạt động.';
+  } catch (error) {
+    $('amiProcessingFeedback').textContent = `Không cập nhật được: ${error.message}`;
+  } finally {
+    amiProcessingUpdating = false;
+    amiProcessingGeneration++;
+    $('amiProcessingToggle').disabled = typeof amiProcessingEnabled !== 'boolean';
+    await refresh();
+  }
+});
 
 $('zbsToggle').addEventListener('click', async () => {
   if (zbsUpdating || typeof zbsEnabled !== 'boolean') return;

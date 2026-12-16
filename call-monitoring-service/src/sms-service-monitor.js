@@ -246,8 +246,15 @@ export class SmsServiceMonitor {
 
     const gatewayPromise = this.#checkGateway();
     const snapshot = await this.#readHealthToken();
-    const tokenReady = Boolean(snapshot?.accessToken && snapshot?.databaseSaved === true && snapshot?.portalSaved === true);
-    const unavailable = 'Chưa lấy được token đã đồng bộ Test Bot/Portal.';
+    const expectedOaId = String(this.config.smsServiceZaloOa || '').trim();
+    const snapshotOaId = String(snapshot?.oaId || '').trim();
+    const tokenReady = Boolean(
+      typeof snapshot?.accessToken === 'string' && snapshot.accessToken.trim() &&
+      /^\d{15,22}$/.test(expectedOaId) && snapshotOaId === expectedOaId
+    );
+    const unavailable = snapshot?.accessToken && snapshotOaId !== expectedOaId
+      ? 'OA ID của token không khớp OA đã cấu hình.'
+      : 'Chưa lấy được Access Token hợp lệ từ PostgreSQL.';
     const [gateway, quota, template] = await Promise.all([
       gatewayPromise,
       tokenReady ? this.#checkQuota(snapshot.accessToken) : Promise.resolve({ state: 'UNKNOWN', reason: unavailable }),
@@ -255,8 +262,7 @@ export class SmsServiceMonitor {
     ]);
     const latest = tokenReady ? await this.#readHealthToken() : null;
     const tokenChanged = tokenReady && (!latest || latest.accessToken !== snapshot.accessToken ||
-      latest.updatedAt !== snapshot.updatedAt || latest.oaId !== snapshot.oaId ||
-      latest.databaseSaved !== true || latest.portalSaved !== true);
+      latest.updatedAt !== snapshot.updatedAt || latest.oaId !== snapshot.oaId);
     if (tokenChanged) {
       quota.state = 'UNKNOWN';
       quota.reason = 'Token thay đổi trong quá trình kiểm tra.';

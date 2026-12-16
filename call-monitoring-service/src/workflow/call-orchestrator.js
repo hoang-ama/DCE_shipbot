@@ -3,9 +3,18 @@ export class CallOrchestrator {
   constructor({ leads, zbs, emit = () => {} }) {
     Object.assign(this, { leads, zbs, emit });
     this.active = new Map();
+    this.processingEnabled = true;
+    this.processingGeneration = 0;
     this.status = { received: 0, missed: 0, answered: 0, unknown: 0, sent: 0, skipped: 0 };
   }
+  setProcessingEnabled(enabled) {
+    if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean');
+    this.processingEnabled = enabled;
+    this.processingGeneration++;
+    if (!enabled) this.active.clear();
+  }
   onIncoming(call) {
+    if (!this.processingEnabled) return;
     if (!call.phone) {
       this.emit('warning', `Không tạo Lead: call=${call.uniqueid} có số không hợp lệ`);
       return;
@@ -19,6 +28,8 @@ export class CallOrchestrator {
     this.active.set(call.uniqueid, result);
   }
   async onFinished(call) {
+    if (!this.processingEnabled) return { status: 'processing-paused' };
+    const generation = this.processingGeneration;
     if (call.status === 'UNKNOWN') this.status.unknown++;
     else if (call.status === 'ANSWERED') this.status.answered++;
     else if (call.status === 'MISSED') this.status.missed++;
@@ -27,6 +38,9 @@ export class CallOrchestrator {
     if (call.status !== 'MISSED') return { status: 'not-missed' };
     if (!result) return { status: 'missing-incoming' };
     const lead = await result;
+    if (!this.processingEnabled || generation !== this.processingGeneration) {
+      return { status: 'processing-paused' };
+    }
     if (!lead?.code) {
       this.status.skipped++;
       this.emit('warning', `MISSED SKIPPED: call=${call.uniqueid}; không có mã Lead`);
