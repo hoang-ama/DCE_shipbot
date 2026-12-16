@@ -115,9 +115,10 @@ async function refresh() {
     $('dchubRecords').textContent = `${sp.fetchedRecords ?? 0}`;
     renderPhones(sp.latestPhones || []);
     const adm = s.tokenAdmin || {};
-    $('adminStatus').textContent = !adm.enabled ? 'Đã tắt (TOKEN_ADMIN_ENABLED=false)' :
-      adm.configured ? 'Sẵn sàng cập nhật qua SMS Service' : 'Thiếu khóa SMS Service';
-    $('tokenSubmit').disabled = tokenUpdating || !adm.configured;
+    $('adminStatus').textContent = adm.configured
+      ? 'Sẵn sàng cập nhật qua SMS Service'
+      : 'Thiếu SMS_SERVICE_ADMIN_CLIENT_KEY; backend sẽ từ chối cập nhật.';
+    $('tokenSubmit').disabled = tokenUpdating;
     $('oaId').value ||= adm.oaId || '';
     $('adminLastUpdate').textContent = adm.lastUpdatedAt ? fmt(adm.lastUpdatedAt) : 'Chưa cập nhật qua giao diện';
     const sms = s.smsGateway || {};

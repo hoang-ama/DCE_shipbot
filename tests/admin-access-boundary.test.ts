@@ -31,6 +31,7 @@ const adminRoutes = [
   '/api/express-basic/playground',
   '/api/call-monitoring/status',
   '/call-monitoring/api/status',
+  '/call-monitoring/api/admin/zalo/token',
   '/api/db/overview',
   '/api/dispatch/orders',
   '/api/pricing/routes',
@@ -106,12 +107,33 @@ test('production fails closed if Basic Auth credentials are missing', () => {
   });
 });
 
-test('disabled token mutation remains disabled even with Basic Auth', () => {
+test('legacy OAuth, refresh, and direct token mutation remain owner-gated', () => {
   withAdminEnv(() => {
     const auth = `Basic ${Buffer.from('admin:0123456789abcdef0123456789abcdef').toString('base64')}`;
-    const result = invokeGuard('/api/zalo/update-token', auth);
-    assert.equal(result.statusCode, 403);
-    assert.equal(result.continued, false);
+    for (const path of [
+      '/api/zalo/oauth/login',
+      '/api/zalo/oauth/callback',
+      '/api/zalo/refresh-now',
+      '/api/zalo/update-token',
+    ]) {
+      const result = invokeGuard(path, auth);
+      assert.equal(result.statusCode, 403, path);
+      assert.equal(result.continued, false, path);
+    }
+  });
+});
+
+test('manual Call Monitoring token update is protected by admin auth but not token-owner mode', () => {
+  withAdminEnv(() => {
+    const path = '/call-monitoring/api/admin/zalo/token';
+    const missing = invokeGuard(path);
+    assert.equal(missing.statusCode, 401);
+    assert.equal(missing.continued, false);
+
+    const auth = `Basic ${Buffer.from('admin:0123456789abcdef0123456789abcdef').toString('base64')}`;
+    const authorized = invokeGuard(path, auth);
+    assert.equal(authorized.statusCode, 200);
+    assert.equal(authorized.continued, true);
   });
 });
 

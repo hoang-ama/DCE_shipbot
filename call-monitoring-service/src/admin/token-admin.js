@@ -21,18 +21,17 @@ function publicError(message, statusCode = 400, code) {
 
 export function createTokenAdmin({ config, fetchImpl = fetch, now = () => Date.now(), onUpdateTokens }) {
   const status = {
-    enabled: config.tokenAdminEnabled,
     configured: false,
     owner: 'Test Bot + SMS Service / Portal',
     lastUpdatedAt: null,
     lastResult: null,
   };
-  status.configured = Boolean(config.tokenAdminEnabled && config.smsServiceAdminClientKey &&
+  status.configured = Boolean(config.smsServiceAdminClientKey &&
     !/^CHANGE_ME|^YOUR_|^REPLACE_/i.test(config.smsServiceAdminClientKey));
 
   function publicStatus() {
     return {
-      enabled: status.enabled, configured: status.configured,
+      configured: status.configured,
       oaId: config.smsServiceZaloOa,
       lastUpdatedAt: status.lastUpdatedAt,
       lastResult: status.lastResult,
@@ -41,7 +40,6 @@ export function createTokenAdmin({ config, fetchImpl = fetch, now = () => Date.n
   }
 
   function validateTokenPair(pair) {
-    if (!status.enabled) throw publicError('Chức năng quản trị token đang tắt', 403, 'TOKEN_ADMIN_DISABLED');
     if (!status.configured) throw publicError('Chưa cấu hình SMS_SERVICE_ADMIN_CLIENT_KEY hợp lệ', 503, 'TOKEN_ADMIN_NOT_CONFIGURED');
     if (pair.oa_id !== config.smsServiceZaloOa) throw publicError('OA ID phải trùng OA đã cấu hình để tránh cập nhật nhầm tài khoản', 400, 'TOKEN_OA_MISMATCH');
     if (!/^\d{15,22}$/.test(pair.oa_id) || pair.oa_name.length > 120) throw publicError('OA ID hoặc tên OA không hợp lệ', 400, 'TOKEN_OA_INVALID');
@@ -84,7 +82,6 @@ export function createTokenAdmin({ config, fetchImpl = fetch, now = () => Date.n
   }
 
   async function update(req) {
-    if (!status.enabled) throw publicError('Chức năng quản trị token đang tắt', 403, 'TOKEN_ADMIN_DISABLED');
     if (!status.configured) throw publicError('Chưa cấu hình SMS_SERVICE_ADMIN_CLIENT_KEY hợp lệ', 503, 'TOKEN_ADMIN_NOT_CONFIGURED');
     if (!/\bapplication\/json\b/i.test(req.headers['content-type'] || '')) throw publicError('Chỉ chấp nhận Content-Type application/json', 415);
     if (req.headers.origin) {

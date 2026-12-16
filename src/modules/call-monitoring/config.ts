@@ -18,7 +18,6 @@ export function loadCallMonitoringConfig() {
     CALL_MONITORING_ZBS_SEND_ENABLED: 'ZBS_SEND_ENABLED',
     CALL_MONITORING_AUTO_LEAD_ENABLED: 'AUTO_LEAD_ENABLED',
     CALL_MONITORING_DCHUB_SNAPSHOT_ENABLED: 'DCHUB_SNAPSHOT_ENABLED',
-    CALL_MONITORING_TOKEN_ADMIN_ENABLED: 'TOKEN_ADMIN_ENABLED',
   };
   for (const [source, target] of Object.entries(overrides)) {
     if (process.env[source] !== undefined) env[target] = process.env[source]!;

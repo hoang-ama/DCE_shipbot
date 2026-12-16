@@ -98,9 +98,7 @@ export function accessGuard(
   const p = req.path.toLowerCase().replace(/\/+$/, '') || '/';
 
   const isZaloTokenMutation = /^\/api\/zalo\/(oauth\/|refresh-now|update-token)/.test(p);
-  const isCallMonitoringTokenMutation = p === '/call-monitoring/api/admin/zalo/token';
-  if ((isZaloTokenMutation && (!liveZalo || tokenMode !== 'local_owner')) ||
-      (isCallMonitoringTokenMutation && tokenMode !== 'local_owner')) {
+  if (isZaloTokenMutation && (!liveZalo || tokenMode !== 'local_owner')) {
     return res.status(403).json({
       error: 'Token owner actions disabled',
     });

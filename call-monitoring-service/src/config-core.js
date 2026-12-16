@@ -96,7 +96,6 @@ export function makeConfig(env = process.env, { validateLiveZbs = true } = {}) {
     smsServiceAdminUrl: String(env.SMS_SERVICE_ADMIN_URL || 'https://portal.dichung.vn/api/sms/v1/zalo/add_token').trim(),
     smsServiceAdminClientKey: String(env.SMS_SERVICE_ADMIN_CLIENT_KEY || '').trim(),
     smsServiceAdminTimeoutMs: positiveInt('SMS_SERVICE_ADMIN_TIMEOUT_MS', 15000, 1000, 60000),
-    tokenAdminEnabled: enabled('TOKEN_ADMIN_ENABLED', false),
     zbsTokenCheckMinutes: positiveInt('ZBS_TOKEN_CHECK_MINUTES', 30, 1, 1440),
     zbsRefreshAfterHours: positiveInt('ZBS_REFRESH_AFTER_HOURS', 18, 1, 24),
     zbsTokenCacheFile: String(env.ZBS_TOKEN_CACHE_FILE || 'data/zbs-tokens.json'),
