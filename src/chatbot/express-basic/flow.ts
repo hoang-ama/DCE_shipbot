@@ -55,6 +55,12 @@ export function parseExactPriceAcceptance(message: string): 'ACCEPTED' | 'REJECT
 export function acknowledgeFlowDelivery(session: ExpressBasicSession, transition?: ExpressBasicDeliveryTransition): void {
   if (!transition || session.status !== 'ACTIVE' || transition.draftVersion !== session.draftVersion) return;
   const flow = ensureFlow(session);
+  if (transition.type === 'SUMMARY') {
+    if (flow.stage !== 'SUMMARY_PENDING') return;
+    flow.stage = 'COMPLETED';
+    session.status = 'CLOSED';
+    return;
+  }
   const validation = getCurrentValidation(session);
   if (validation.status !== 'VALID' || validation.rejected.length) return;
   if (transition.type === 'SHIPPING_CONFIRMATION') {

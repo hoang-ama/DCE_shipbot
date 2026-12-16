@@ -46,4 +46,9 @@ export interface ExpressAddressResolutionState {
   source: string;
   reason?: string;
   issue?: FormValidationIssue;
+  /** Original allowlisted Google Maps URL when the saved value includes display text. */
+  googleMapsUrl?: string;
+  placeName?: string | null;
+  vietmapAddress?: string | null;
+  apiVerified?: boolean;
 }

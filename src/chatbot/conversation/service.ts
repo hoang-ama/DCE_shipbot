@@ -190,6 +190,29 @@ export function saveSessionsCache() {
   }
 }
 
+/** Persist one conversation's outbound lock marker before sending a final summary. */
+export async function persistConversationSession(userIds: string[]): Promise<boolean> {
+  saveSessionsCache();
+  if (!databaseState.dbPool) return true;
+  const uniqueIds = [...new Set(userIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  try {
+    for (const uid of uniqueIds) {
+      const session = zaloUserSessions.get(uid);
+      if (!session) continue;
+      await databaseState.dbPool.query(`
+        INSERT INTO zalo_sessions (user_id, session_data, last_active)
+        VALUES ($1, $2, NOW())
+        ON CONFLICT (user_id) DO UPDATE
+        SET session_data = EXCLUDED.session_data, last_active = NOW();
+      `, [uid, JSON.stringify(session)]);
+    }
+    return true;
+  } catch (error: any) {
+    console.error(`[CHAT_SESSION_DURABLE_WRITE_FAILED] error=${error?.message || error}`);
+    return false;
+  }
+}
+
 export function startSessionCleanup() {
   setInterval(() => {
     const now = Date.now();

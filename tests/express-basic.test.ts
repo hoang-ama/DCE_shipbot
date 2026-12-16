@@ -179,7 +179,7 @@ test('optional rejected fields do not persist as pricing blockers, while a corre
   clearExpressBasicSessionsForTests();
 });
 
-test('a malformed requested weight update is ignored without pricing from the stale weight', async () => {
+test('a malformed optional weight update is retained as a pricing validation issue but does not block collection summary', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('partial-invalid-weight-update');
   updateDraft(current, fullShipping, 'FORM');
@@ -192,11 +192,13 @@ test('a malformed requested weight update is ignored without pricing from the st
   assert.equal(getCurrentValidation(current).status, 'NEED_CLARIFICATION');
   assert.equal(current.quoteHistory.length, 0);
   assert.equal(result.geminiFailureCode, undefined);
-  assert.ok(result.aiTrace?.steps.some((step) => step.node === 'shipping_validation' && step.reason?.includes('PARTIAL_VALIDATION')));
+  assert.equal(result.deliveryTransition?.type, 'SUMMARY');
+  assert.equal(result.stage, 'SUMMARY_PENDING');
+  assert.ok(result.aiTrace?.steps.some((step) => step.node === 'shipping_collection_validation' && step.reason === 'FOUR_REQUIRED_FIELDS_ACCEPTED'));
   clearExpressBasicSessionsForTests();
 });
 
-test('a greeting is extracted by Gemini 1 and answered by Gemini 2', async () => {
+test('a greeting uses Gemini 1 then Gemini 2 because the four required fields are missing', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('unified-greeting');
   const calls: Array<{ system: string; input: any; schema: unknown; level: unknown }> = [];
@@ -207,19 +209,20 @@ test('a greeting is extracted by Gemini 1 and answered by Gemini 2', async () =>
   assert.equal(calls[1].system, EXPRESS_BASIC_GEMINI_2_SYSTEM);
   assert.equal(calls[0].level, ThinkingLevel.MINIMAL);
   assert.equal(result.reply, 'Chào anh/chị, em hỗ trợ gì ạ?');
-  assert.equal(result.intent, null);
+  assert.equal(result.intent, 'PROVIDE_INFO');
   assert.equal(result.aiTrace?.architecture, 'EXPRESS_BASIC');
   assert.equal(result.aiTrace?.thinkingLevel, ThinkingLevel.MINIMAL);
   assert.equal(result.aiTrace?.totalTokenCount, 54);
   assert.ok(result.aiTrace?.steps.some((step) => step.node === 'gemini_1_shipping_extraction'));
-  assert.ok(result.aiTrace?.steps.some((step) => step.node === 'gemini_2_shipping_reply'));
+  assert.ok(result.aiTrace?.steps.some((step) => step.node === 'gemini_2_clarification'));
   clearExpressBasicSessionsForTests();
 });
 
 test('Express Basic prompts separate shipping extraction from customer-facing replies', () => {
   assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('Không trích xuất tên hoặc số điện thoại người gửi/người nhận.'));
   assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('Một tin nhắn có thể có nhiều thao tác độc lập.'));
-  assert.ok(EXPRESS_BASIC_GEMINI_2_SYSTEM.includes('Backend quyết định validation, xác nhận thông tin vận chuyển, báo giá'));
+  assert.ok(EXPRESS_BASIC_GEMINI_2_SYSTEM.includes('Backend quyết định dữ liệu nào hợp lệ'));
+  assert.ok(EXPRESS_BASIC_GEMINI_2_SYSTEM.includes('Không báo giá'));
   assert.ok(!EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('"reply"'));
   assert.ok(EXPRESS_BASIC_GEMINI_2_5_SYSTEM.includes('EDIT_REQUESTED'));
   assert.ok(EXPRESS_BASIC_GEMINI_3_SYSTEM.includes('shippingUpdateRequested'));
@@ -281,7 +284,7 @@ test('first-turn system prompt documents the extraction contract and validator a
   assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('Không tạo hàng trùng khi khách chỉ nhắc lại thông tin cũ.'));
 });
 
-test('complete shipping from a combined question waits for fixed customer confirmation before pricing', async () => {
+test('complete shipping from a combined question returns a fixed summary without quote or confirmation', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('unified-mixed');
   const calls: Array<{ system: string; input: any; schema: unknown; level: unknown }> = [];
@@ -295,9 +298,10 @@ test('complete shipping from a combined question waits for fixed customer confir
   assert.equal(result.quoteVersion, undefined);
   assert.equal(result.quote, undefined);
   assert.equal(current.quoteHistory.length, 0);
-  assert.equal(result.deliveryTransition?.type, 'SHIPPING_CONFIRMATION');
-  assert.match(result.reply, /1\. Xác nhận/u);
-  assert.ok(result.aiTrace?.steps.some((step) => step.node === 'shipping_confirmation_required'));
+  assert.equal(result.deliveryTransition?.type, 'SUMMARY');
+  assert.match(result.reply, /Địa chỉ lấy hàng/u);
+  assert.doesNotMatch(result.reply, /1\. Xác nhận|đồng ý với giá/u);
+  assert.equal(result.stage, 'SUMMARY_PENDING');
   clearExpressBasicSessionsForTests();
 });
 
@@ -328,7 +332,7 @@ test('Gemini 1 ignores contact fields because contact collection belongs to rout
   assert.equal(result.draft.senderName, null);
   assert.equal(result.draft.senderPhone, null);
   const traceText = JSON.stringify(result.aiTrace);
-  assert.equal(traceText.includes('Nguyễn Văn An'), false);
+  assert.equal(calls.length, 1, 'contact collection does not invoke a contact or reply model');
   assert.equal(traceText.includes('0912345678'), false);
   assert.equal(current.draftVersion, beforeVersion);
   assert.equal(current.quoteHistory.length, 0);
@@ -356,7 +360,7 @@ test('Gemini 1 cannot update contact fields or overwrite shipping data', async (
   clearExpressBasicSessionsForTests();
 });
 
-test('Gemini 2 receives current quote history only when shipping needs clarification', async () => {
+test('Gemini 2 clarification receives missing shipping data without quote history', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('unified-quote-history');
   const seeded = updateDraft(current, fullShipping, 'FORM');
@@ -367,23 +371,22 @@ test('Gemini 2 receives current quote history only when shipping needs clarifica
   const calls: Array<{ system: string; input: any; schema: unknown; level: unknown }> = [];
   await processExpressBasic(current, 'Anh cho tôi xem lại giá gần nhất', modelCall(baseAnalysis({ requestQuote: true }), { reply: 'Đây là báo giá gần nhất ạ.' }, calls));
   const finalInput = calls.find((call) => call.system === EXPRESS_BASIC_GEMINI_2_SYSTEM)!.input as any;
-  assert.equal(finalInput.quoteHistory.length, 7);
-  assert.deepEqual(finalInput.quoteHistory.map((quote: any) => quote.quoteNumber), [1, 2, 3, 4, 5, 6, 7]);
-  assert.equal(finalInput.currentQuote, null, 'a stale quote must not be presented as current after the draft changes');
-  assert.ok(finalInput.quoteHistory[0].shippingSnapshot.pickup);
-  assert.equal(JSON.stringify(finalInput.quoteHistory).includes('senderPhone'), false);
+  assert.equal(finalInput.quoteHistory, undefined);
+  assert.equal(finalInput.currentQuote, undefined);
+  assert.ok(finalInput.missingFields.includes('deliveryTime'));
   clearExpressBasicSessionsForTests();
 });
 
-test('stop closes the request through backend state and produces only the final reply', async () => {
+test('stop request does not mark the session completed before a summary is delivered', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('unified-stop');
   const calls: Array<{ system: string; input: any; schema: unknown; level: unknown }> = [];
   const result = await processExpressBasic(current, 'Tôi không gửi nữa', modelCall(baseAnalysis({ stopRequested: true, reply: '' }), { reply: 'Dạ em đã dừng yêu cầu gửi hàng ạ.' }, calls));
-  assert.equal(current.status, 'CLOSED');
-  assert.equal(result.closed, true);
-  assert.equal(calls.length, 2);
-  assert.equal(result.reply, 'Dạ em đã dừng yêu cầu gửi hàng ạ.');
+  assert.equal(current.status, 'ACTIVE');
+  assert.equal(result.closed, false);
+  assert.equal(result.deliveryTransition, undefined);
+  assert.equal(calls.length, 1);
+  assert.equal(result.reply, 'Cảm ơn anh/chị đã liên hệ Đi Chung ạ.');
   clearExpressBasicSessionsForTests();
 });
 

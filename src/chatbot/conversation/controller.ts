@@ -8,7 +8,7 @@ import { handleOAIntervention } from './handover/service';
 import { clearExpiredHumanPauseForIds, getHumanPauseUntil, HUMAN_PAUSE_MS, setHumanPauseUntil } from './handover/pause';
 import { handleSupplierCommand } from '../../modules/supplier/commands';
 import { inMemoryCustomers } from '../../modules/customer/state';
-import { ensureActiveChatSession, findExistingConversationSession, saveSessionsCache } from './service';
+import { ensureActiveChatSession, findExistingConversationSession, persistConversationSession, saveSessionsCache } from './service';
 import { handlePartnerZaloMessage } from './orchestrator';
 import { logZaloEvent } from '../../modules/zalo/events';
 import { recordCrmInteraction } from '../../modules/customer/service';
@@ -256,8 +256,30 @@ export async function handleZaloConversationEvent(
         return;
       }
 
-      // 3. PHIÊN CHAT CỐ ĐỊNH 24H CHO KHÁCH HÀNG ZALO OA; khách chọn nhóm rồi chọn nhánh con
       const isResetOrder = /^(?:tạo\s*đơn\s*mới|đơn\s*mới|làm\s*lại|reset)\b/i.test(trimmed);
+      if (isResetOrder && session.expressBasicSummaryStatus) {
+        delete session.expressBasicSummaryStatus;
+        delete session.expressBasicSummaryAt;
+        session.currentInfo = {};
+        session.history = [];
+        saveSessionsCache();
+      }
+      if (session.expressBasicSummaryStatus && !isResetOrder) {
+        const received = recordCustomerMessage(session, messageId);
+        if (received.duplicate) return;
+        session.history.push({ role: 'user', content: userText });
+        if (session.history.length > 40) session.history.splice(0, session.history.length - 40);
+        session.lastActive = now;
+        session.lastCustomerMessageAt = now;
+        session.idleFollowUpSent = true;
+        session.currentInfo = expressDraftToCrmInfo(expressSession.draft);
+        await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
+        saveSessionsCache();
+        console.info(`[EXPRESS_BASIC_SESSION_LOCKED] customer=${userId} status=${session.expressBasicSummaryStatus} outbound=false ai=false`);
+        return;
+      }
+
+      // 3. PHIÊN CHAT CỐ ĐỊNH 24H CHO KHÁCH HÀNG ZALO OA; khách chọn nhóm rồi chọn nhánh con
       if (!await generationStillCurrent('BEFORE_AI')) return;
       if (!session.isPaused && session.customerMessageCount >= MAX_CUSTOMER_MESSAGES) {
         if (messageId) session.processedCustomerMessageIds.push(messageId);
@@ -299,10 +321,6 @@ export async function handleZaloConversationEvent(
       session.lastActive = Date.now();
       session.lastCustomerMessageAt = Date.now();
       session.idleFollowUpSent = false;
-
-      // Record incoming customer message in CRM (gắn chặt với sessionId 24h)
-      session.currentInfo = expressDraftToCrmInfo(expressSession.draft);
-      await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
 
       await withSessionLock(expressSession.sessionId, async () => {
         if (!await generationStillCurrent('BEFORE_EXPRESS_BASIC')) return;
@@ -411,6 +429,13 @@ export async function handleZaloConversationEvent(
         }
         session.history.push({ role: 'user', content: userText });
         session.currentInfo = expressDraftToCrmInfo(expressSession.draft);
+        let summaryPendingDurable = true;
+        if (result.deliveryTransition?.type === 'SUMMARY') {
+          session.expressBasicSummaryStatus = 'PENDING';
+          session.expressBasicSummaryAt = Date.now();
+          summaryPendingDurable = await persistConversationSession(allLinkedIds);
+        }
+        await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
         session.lastActive = Date.now();
         saveSessionsCache();
 
@@ -433,15 +458,26 @@ export async function handleZaloConversationEvent(
           return;
         }
 
+        if (result.deliveryTransition?.type === 'SUMMARY' && !summaryPendingDurable) {
+          result.aiTrace?.steps.push({ node: 'summary_delivery', status: 'error', reason: 'SUMMARY_LOCK_NOT_DURABLY_PERSISTED', detail: { outboundAttempted: false } });
+          if (messageId) storeIdempotentResult(expressSession.sessionId, messageId, { ...result, reply: '', suppressed: true });
+          return;
+        }
+
         if (result.reply.trim()) {
           if (!await generationStillCurrent('BEFORE_SEND')) return;
           const sent = await sendChatbotReply(userId, result.reply);
           if (sent) {
-            if (!await generationStillCurrent('AFTER_SEND')) return;
             acknowledgeFlowDelivery(expressSession, result.deliveryTransition);
-            result.route = (expressSession.flow?.stage === 'WAITING_PRICE_ACCEPTANCE' || expressSession.flow?.stage === 'COLLECTING_CONTACTS') ? 'B' : 'A';
+            if (result.deliveryTransition?.type === 'SUMMARY' && expressSession.flow?.stage === 'COMPLETED') {
+              session.expressBasicSummaryStatus = 'COMPLETED';
+              session.expressBasicSummaryAt = Date.now();
+              await persistConversationSession(allLinkedIds);
+            }
+            if (!await generationStillCurrent('AFTER_SEND')) return;
+            result.route = result.deliveryTransition?.type === 'SUMMARY' ? 'A' : (expressSession.flow?.stage === 'WAITING_PRICE_ACCEPTANCE' || expressSession.flow?.stage === 'COLLECTING_CONTACTS') ? 'B' : 'A';
             result.stage = expressSession.flow?.stage;
-            result.aiTrace?.steps.push({ node: 'quote_delivery', status: 'info', reason: result.deliveryTransition ? 'ZALO_OUTBOUND_ACKNOWLEDGED' : 'NO_FLOW_TRANSITION', detail: { route: result.route, stage: result.stage, transition: result.deliveryTransition?.type ?? null } });
+            result.aiTrace?.steps.push({ node: result.deliveryTransition?.type === 'SUMMARY' ? 'summary_delivery' : 'quote_delivery', status: 'info', reason: result.deliveryTransition ? 'ZALO_OUTBOUND_ACKNOWLEDGED' : 'NO_FLOW_TRANSITION', detail: { route: result.route, stage: result.stage, transition: result.deliveryTransition?.type ?? null } });
             expressSession.history.push({ role: 'model', content: result.reply });
             if (result.formPath) expressSession.formSent = true;
             expressSession.updatedAt = Date.now();
@@ -453,6 +489,11 @@ export async function handleZaloConversationEvent(
             if (messageId) storeIdempotentResult(expressSession.sessionId, messageId, delivered);
             await recordCrmInteraction(userId, 'bot', result.reply, session.currentInfo, 'ShipBot AI · Express Basic', session.sessionId, aiTrace);
           } else {
+            if (result.deliveryTransition?.type === 'SUMMARY') {
+              session.expressBasicSummaryStatus = 'UNKNOWN';
+              session.expressBasicSummaryAt = Date.now();
+              await persistConversationSession(allLinkedIds);
+            }
             console.info(`[Express Basic Zalo] Reply not delivered session=${expressSession.sessionId} formSent=false`);
             if (messageId) storeIdempotentResult(expressSession.sessionId, messageId, { ...result, reply: '', formSent: expressSession.formSent, suppressed: true });
           }

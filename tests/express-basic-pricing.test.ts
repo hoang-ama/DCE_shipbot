@@ -86,7 +86,7 @@ test('a valid data edit generates the next quote version', () => {
   clearExpressBasicSessionsForTests();
 });
 
-test('ADD after a delivered quote preserves old cargo, confirms the new draft, then reprices after confirmation', async () => {
+test('Express Basic updates cargo after an old quote without creating another quote', async () => {
   clearExpressBasicSessionsForTests();
   const session = readySession('quote-add-item');
   session.draft.items = [{ id: 'fruit-5kg', name: 'Hoa quả', quantity: 1, weight: 5, weightUnit: 'kg', dimensions: null }];
@@ -111,12 +111,9 @@ test('ADD after a delivered quote preserves old cargo, confirms the new draft, t
   assert.equal(response.draft.items.reduce((sum, item) => sum + (item.weight === null ? 0 : item.weightUnit === 'g' ? item.weight / 1000 : item.weight), 0), 15);
   assert.equal(response.quoteVersion, undefined);
   assert.equal(session.quoteHistory.length, 1);
-  assert.equal(response.deliveryTransition?.type, 'SHIPPING_CONFIRMATION');
-  acknowledgeFlowDelivery(session, response.deliveryTransition);
-  const repriced = await processExpressBasic(session, '1', async () => { throw new Error('exact confirmation must not call Gemini'); });
-  assert.equal(repriced.quoteVersion, 2);
-  assert.equal(repriced.quote?.status, 'SUCCESS');
-  assert.equal(repriced.deliveryTransition?.type, 'QUOTE');
+  assert.equal(response.deliveryTransition?.type, 'SUMMARY');
+  assert.equal(response.stage, 'SUMMARY_PENDING');
+  assert.equal(session.quoteHistory.length, 1, 'collection flow preserves old Quote History without adding a quote');
   clearExpressBasicSessionsForTests();
 });
 
@@ -148,76 +145,34 @@ test('quantity-only draft change increments version and passes group total weigh
   clearExpressBasicSessionsForTests();
 });
 
-test('six-turn item-operation regression requires shipping confirmation before every quote', async () => {
+test('multi-turn collection accumulates data then sends one summary and locks the session', async () => {
   clearExpressBasicSessionsForTests();
-  const session = getOrCreateSession('item-operation-six-turn-regression');
+  const session = getOrCreateSession('multi-turn-collection');
   const turns = [
-    'Gửi 5kg hoa quả. Lấy tại 293 phố Vọng, Phường Đồng Tâm, Quận Hai Bà Trưng, Hà Nội; giao tại 123 đường Lạch Tray, Phường Lạch Tray, Quận Ngô Quyền, Hải Phòng. Lấy chiều mai khoảng 14h.',
-    'Mình muốn thêm 10 cân quần áo',
-    'Hoa quả đổi thành 7kg',
-    'Bỏ quần áo, thêm 500g giấy',
-    'Giấy đổi thành 2kg',
-    'Tổng khối lượng tôi đang gửi bao nhiêu cân?',
+    { text: 'Gửi hồ sơ từ Hà Nội.', fields: { pickup: '293 phố Vọng, Hà Nội', items: [{ operationId: 'add-files', operation: 'ADD', id: null, name: 'Hồ sơ', quantity: 1, weight: 500, weightUnit: 'g', dimensions: null }] } },
+    { text: 'Giao đến Đà Nẵng.', fields: { destination: '20 Bạch Đằng, Đà Nẵng' } },
+    { text: 'Lấy vào sáng mai.', fields: { deliveryTime: 'Sáng mai' } },
   ];
-  const expectedWeights = [5, 15, 17, 7.5, 9];
-  const operations: Array<Array<{ operation: 'ADD' | 'UPDATE' | 'REMOVE'; name: string; weight?: number; weightUnit?: 'kg' | 'g'; target?: string }>> = [
-    [{ operation: 'ADD', name: 'Hoa quả', weight: 5, weightUnit: 'kg' }],
-    [{ operation: 'ADD', name: 'Quần áo', weight: 10, weightUnit: 'kg' }],
-    [{ operation: 'UPDATE', name: 'Hoa quả', target: 'Hoa quả', weight: 7, weightUnit: 'kg' }],
-    [{ operation: 'REMOVE', name: 'Quần áo', target: 'Quần áo' }, { operation: 'ADD', name: 'Giấy', weight: 500, weightUnit: 'g' }],
-    [{ operation: 'UPDATE', name: 'Giấy', target: 'Giấy', weight: 2, weightUnit: 'kg' }],
-  ];
-  for (let index = 0; index < turns.length; index++) {
-    const turnIndex = index;
-    const call: ModelCall = async (system, input) => {
-      if (system === GEMINI_TIME_VALIDATOR_SYSTEM) return { value: { valid: true, reply: 'Thời gian hợp lệ.' }, detail: {} };
-      if (system === EXPRESS_BASIC_GEMINI_3_SYSTEM) return { value: { fields: { senderName: null, senderPhone: null, receiverName: null, receiverPhone: null }, unresolvedFields: [], shippingUpdateRequested: turnIndex < 5, priceAcceptance: 'NONE', requestQuote: false, stopRequested: false, spamAssessment: { isSpam: false, reason: '' } }, detail: {} };
-      if (system === EXPRESS_BASIC_GEMINI_4_SYSTEM) return { value: { reply: 'Tổng khối lượng hiện tại là 9 kg.' }, detail: {} };
-      if (system !== EXPRESS_BASIC_GEMINI_1_SYSTEM) return { value: { reply: 'Thông tin đã được xử lý.' }, detail: {} };
-      if (turnIndex === 5) return { value: analysis('INQUIRY', 'Tổng khối lượng hiện tại là 9 kg.'), detail: {} };
-      const items = operations[turnIndex].map((operation, opIndex) => {
-        const target = operation.target ? session.draft.items.find((item) => item.name === operation.target) : undefined;
-        return { operationId: `turn-${turnIndex + 1}-operation-${opIndex + 1}`, operation: operation.operation, id: operation.operation === 'ADD' ? null : target?.id ?? null, name: operation.name, quantity: operation.operation === 'ADD' ? 1 : null, weight: operation.weight ?? null, weightUnit: operation.weightUnit ?? null, dimensions: null };
-      });
-      const fields: ExpressBasicAnalysis['fields'] = {
-        pickup: turnIndex === 0 ? '293 phố Vọng, Phường Đồng Tâm, Quận Hai Bà Trưng, Hà Nội' : null,
-        destination: turnIndex === 0 ? '123 đường Lạch Tray, Phường Lạch Tray, Quận Ngô Quyền, Hải Phòng' : null,
-        deliveryTime: turnIndex === 0 ? 'Chiều mai khoảng 14h' : null,
-        senderName: null, senderPhone: null, receiverName: null, receiverPhone: null,
-        notes: null, items,
-      };
-      return { value: analysis('PROVIDE_INFO', '', fields), detail: {} };
-    };
-    const beforeQuoteCount = session.quoteHistory.length;
-    const beforeVersion = session.draftVersion;
-    const result = await processExpressBasic(session, turns[index], call);
-    if (index < 5) {
-      assert.equal(result.draftVersion, beforeVersion + 1, `turn ${index + 1} should apply one atomic draft update`);
-      assert.equal(session.quoteHistory.length, beforeQuoteCount, `turn ${index + 1} must await shipping confirmation`);
-      assert.equal(result.quoteVersion, undefined);
-      assert.equal(result.deliveryTransition?.type, 'SHIPPING_CONFIRMATION');
-      const total = session.draft.items.reduce((sum, item) => sum + (item.weight === null ? 0 : item.weightUnit === 'g' ? item.weight / 1000 : item.weight) * (item.quantity ?? 0), 0);
-      assert.equal(total, expectedWeights[index]);
+  for (const [index, turn] of turns.entries()) {
+    const call: ModelCall = async (system) => system === EXPRESS_BASIC_GEMINI_1_SYSTEM
+      ? { value: analysis('PROVIDE_INFO', '', { ...turn.fields } as any), detail: {} }
+      : { value: { reply: 'Em đã ghi nhận, anh/chị cho em xin phần thông tin còn thiếu ạ.' }, detail: {} };
+    const result = await processExpressBasic(session, turn.text, call);
+    assert.equal(session.quoteHistory.length, 0);
+    assert.equal(result.quoteVersion, undefined);
+    if (index < turns.length - 1) assert.equal(result.deliveryTransition, undefined);
+    else {
+      assert.equal(result.deliveryTransition?.type, 'SUMMARY');
+      assert.equal(session.draft.pickup, '293 phố Vọng, Hà Nội');
+      assert.equal(session.draft.destination, '20 Bạch Đằng, Đà Nẵng');
+      assert.equal(session.draft.items.length, 1);
       acknowledgeFlowDelivery(session, result.deliveryTransition);
-      const quoteResponse = await processExpressBasic(session, '1', async () => { throw new Error('exact confirmation must not call Gemini'); });
-      assert.equal(session.quoteHistory.length, beforeQuoteCount + 1);
-      assert.equal(quoteResponse.quoteVersion, index + 1);
-      assert.equal(quoteResponse.quote?.source, 'CHAT');
-      acknowledgeFlowDelivery(session, quoteResponse.deliveryTransition);
-    } else {
-      assert.match(result.reply, /9 kg/u);
-      assert.equal(result.quoteVersion, 5, 'the existing current quote may be included in the inquiry reply');
-      assert.equal(result.quote?.quoteVersion, 5);
-      assert.equal(result.draftVersion, beforeVersion);
-      assert.equal(session.quoteHistory.length, beforeQuoteCount, 'INQUIRY must not create a new quote');
+      let extraCalls = 0;
+      const locked = await processExpressBasic(session, 'Tổng khối lượng là bao nhiêu?', async () => { extraCalls++; throw new Error('completed session must suppress AI'); });
+      assert.equal(locked.suppressed, true);
+      assert.equal(extraCalls, 0);
     }
   }
-  assert.deepEqual(session.draft.items.map(({ name, weight, weightUnit }) => ({ name, weight, weightUnit })), [
-    { name: 'Hoa quả', weight: 7, weightUnit: 'kg' },
-    { name: 'Giấy', weight: 2, weightUnit: 'kg' },
-  ]);
-  assert.deepEqual(session.quoteHistory.map((quote) => quote.quoteVersion), [1, 2, 3, 4, 5]);
-  assert.equal(session.quoteHistory.filter((quote) => quote.source === 'CHAT').length, 5);
   clearExpressBasicSessionsForTests();
 });
 

@@ -5,7 +5,7 @@ import type { PublicQuoteRecord, QuoteRecord } from './pricing/types';
 /** Legacy response field retained for API compatibility; unified processing never classifies intent. */
 export type ExpressBasicIntent = 'GREETING' | 'SERVICE_REQUEST' | 'PROVIDE_INFO' | 'INQUIRY' | 'SUPPORT' | 'STOP' | 'UNKNOWN';
 export type ExpressBasicRoute = 'A' | 'B';
-export type ExpressBasicStage = 'COLLECTING_SHIPPING' | 'WAITING_SHIPPING_CONFIRMATION' | 'WAITING_QUOTE' | 'WAITING_PRICE_ACCEPTANCE' | 'COLLECTING_CONTACTS';
+export type ExpressBasicStage = 'COLLECTING_SHIPPING' | 'WAITING_SHIPPING_CONFIRMATION' | 'WAITING_QUOTE' | 'WAITING_PRICE_ACCEPTANCE' | 'COLLECTING_CONTACTS' | 'SUMMARY_PENDING' | 'COMPLETED';
 export type ShippingConfirmationDecision = 'CONFIRMED' | 'EDIT_REQUESTED' | 'UNCLEAR';
 export type PriceAcceptance = 'ACCEPTED' | 'REJECTED' | 'NONE';
 export interface ExpressBasicFlowState {
@@ -16,7 +16,8 @@ export interface ExpressBasicFlowState {
 }
 export type ExpressBasicDeliveryTransition =
   | { type: 'SHIPPING_CONFIRMATION'; draftVersion: number }
-  | { type: 'QUOTE'; draftVersion: number; quoteVersion: number };
+  | { type: 'QUOTE'; draftVersion: number; quoteVersion: number }
+  | { type: 'SUMMARY'; draftVersion: number };
 export interface ExpressShippingAnalysis {
   fields: Pick<ExpressBasicAnalysis['fields'], 'pickup' | 'destination' | 'items' | 'deliveryTime' | 'notes'>;
   unresolvedFields: string[];

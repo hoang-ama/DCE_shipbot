@@ -155,7 +155,7 @@ export function validateDraftPatch(
   input: unknown,
   source: DraftUpdateSource,
   pendingIssues: FormValidationIssue[] = [],
-  options: { trustedDeliveryTime?: boolean } = {},
+  options: { trustedDeliveryTime?: boolean; collectionMode?: boolean } = {},
 ): Omit<DraftPatchResult, 'versionBefore' | 'versionAfter' | 'hasAcceptedFields'> {
   const draft = structuredClone(current);
   draft.items = draft.items.map((item) => ({ ...item, quantity: item.quantity === undefined ? 1 : item.quantity }));
@@ -176,10 +176,10 @@ export function validateDraftPatch(
       const value = input[field];
         if (typeof value !== 'string') { reject(field, 'INVALID_TYPE', `Địa chỉ ${field === 'pickup' ? 'lấy hàng' : 'giao hàng'} phải là văn bản.`); continue; }
         if (!value.trim()) continue;
-        const check = validateExpressForm({ ...draft, [field]: value }, undefined, { cargoPolicy: 'EXPRESS_BASIC' });
+        const check = options.collectionMode ? null : validateExpressForm({ ...draft, [field]: value }, undefined, { cargoPolicy: 'EXPRESS_BASIC' });
         // An address without a known city is still valid collected input. Keep
         // it in the Draft and let completeness ask only for province/city.
-        const issue = check.rejected.find((item) => item.field === field && item.code !== 'PROVINCE_REQUIRED');
+        const issue = check?.rejected.find((item) => item.field === field && item.code !== 'PROVINCE_REQUIRED');
       if (issue) reject(field, issue.code, issue.message);
       else {
         const next = value.trim();
@@ -191,7 +191,7 @@ export function validateDraftPatch(
     if ('deliveryTime' in input) {
       const value = input.deliveryTime;
       if (typeof value === 'string' && value.trim()) {
-        const check = options.trustedDeliveryTime && source === 'CHAT'
+        const check = options.collectionMode || (options.trustedDeliveryTime && source === 'CHAT')
           ? null
           : validateExpressForm({ ...draft, deliveryTime: value }, undefined, { cargoPolicy: 'EXPRESS_BASIC' });
         const issue = check?.rejected.find((item) => item.field === 'deliveryTime');
@@ -437,9 +437,11 @@ export function validateDraftPatch(
   }
 
   const rawBaseValidation = validateExpressForm(draft, undefined, { cargoPolicy: 'EXPRESS_BASIC' });
-  const baseValidation = options.trustedDeliveryTime && source === 'CHAT'
-    ? { ...rawBaseValidation, rejected: rawBaseValidation.rejected.filter((issue) => issue.field !== 'deliveryTime') }
-    : rawBaseValidation;
+  const baseValidation = options.collectionMode
+    ? { ...rawBaseValidation, rejected: [] }
+    : options.trustedDeliveryTime && source === 'CHAT'
+      ? { ...rawBaseValidation, rejected: rawBaseValidation.rejected.filter((issue) => issue.field !== 'deliveryTime') }
+      : rawBaseValidation;
   const issues = [...baseValidation.rejected, ...rejectedFields];
   const seen = new Set<string>();
   const validation: FormValidationResult = {
@@ -460,7 +462,7 @@ export function updateDraft(
   patch: unknown,
   source: DraftUpdateSource,
   addressUpdates: Partial<Record<'pickup' | 'destination', ExpressAddressResolutionState>> = {},
-  options: { trustedDeliveryTime?: boolean } = {},
+  options: { trustedDeliveryTime?: boolean; collectionMode?: boolean } = {},
 ): DraftPatchResult {
   const versionBefore = session.draftVersion;
   const result = validateDraftPatch(session.draft, patch, source, session.pendingUpdateIssues || [], options);

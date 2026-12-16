@@ -25,6 +25,9 @@ export interface ZaloUserSession {
   pausedAt: string | null;
   /** Message IDs persisted for the lifetime of this fixed 24-hour session. */
   processedCustomerMessageIds: string[];
+  /** Express Basic summary send state, persisted with this fixed 24-hour chat session. */
+  expressBasicSummaryStatus?: 'PENDING' | 'UNKNOWN' | 'COMPLETED';
+  expressBasicSummaryAt?: number;
 }
 
 export const zaloUserSessions = new Map<string, ZaloUserSession>();

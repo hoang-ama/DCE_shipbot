@@ -1,8 +1,7 @@
 import { Router } from 'express';
-import { processExpressBasic } from './service';
+import { processExpressBasic, validateShippingCollectionDraft } from './service';
 import { commitSessionChanges, getExperimentIdempotentResult, getExperimentSession, getOrCreateSession, isCurrentSession, replaceClosedSessionWithNewOrder, resetExperimentSession, storeExperimentIdempotentResult, withExperimentSessionLock, withSessionLock } from './session';
 import { getDraft, getDraftVersion } from './draft';
-import { buildPublicQuoteHistory, getCurrentValidation } from './pricing/service';
 import { ensureConversationControl, pauseForGeminiFailure } from '../conversation/control';
 import { buildGeminiFailureReply } from './failure-reply';
 import { acknowledgeFlowDelivery, getCurrentRoute } from './flow';
@@ -24,12 +23,12 @@ expressBasicRouter.get('/api/express-basic/session/:experimentId', async (req, r
         version: getDraftVersion(session),
         draft: getDraft(session),
         formSent: session.formSent,
-        route: getCurrentRoute(session),
+        route: 'A',
         stage: session.flow?.stage || 'COLLECTING_SHIPPING',
         closed: session.status === 'CLOSED',
         intent: session.lastIntent || null,
-        validation: getCurrentValidation(session),
-        quoteHistory: buildPublicQuoteHistory(session),
+        validation: validateShippingCollectionDraft(session.draft, session.pendingUpdateIssues),
+        quoteHistory: [],
         aiTrace: { source: 'rule', reason: 'EXPRESS_BASIC_DRAFT_READ', architecture: 'EXPRESS_BASIC', elapsedMs: 0, steps: [{ node: 'draft_read', status: 'ok', reason: 'INTERNAL_CONTEXT_PANEL_POLL', detail: { draftVersion: session.draftVersion } }] },
       });
     });
@@ -88,7 +87,7 @@ expressBasicRouter.post('/api/express-basic/playground', async (req, res) => {
           suppressed: true,
           draft: session.draft,
           draftVersion: session.draftVersion,
-          validation: getCurrentValidation(session),
+          validation: validateShippingCollectionDraft(session.draft, session.pendingUpdateIssues),
           aiTrace: { source: 'rule' as const, reason: 'GEMINI_FAILURE_SESSION_LOCKED', architecture: 'EXPRESS_BASIC', replySource: 'RULE_BASE' as const, elapsedMs: 0, steps: [{ node: 'session_control', status: 'skip' as const, reason: 'GEMINI_FAILURE_SESSION_LOCKED', detail: { isPaused: true, pauseReason: working.pauseReason } }] },
         };
         if (messageId) storeExperimentIdempotentResult(experimentId, messageId, pausedResult);
@@ -119,9 +118,10 @@ expressBasicRouter.post('/api/express-basic/playground', async (req, res) => {
       }
       if (processed.reply.trim()) {
         acknowledgeFlowDelivery(working, processed.deliveryTransition);
-        processed.route = getCurrentRoute(working);
+        processed.route = processed.deliveryTransition?.type === 'SUMMARY' ? 'A' : getCurrentRoute(working);
         processed.stage = working.flow?.stage;
-        processed.aiTrace?.steps.push({ node: 'quote_delivery', status: 'info', reason: processed.deliveryTransition ? 'WEB_TEST_RESPONSE_ACKNOWLEDGED' : 'NO_FLOW_TRANSITION', detail: { channel: 'WEB_TEST', deliveryTransition: processed.deliveryTransition?.type ?? null, route: processed.route, stage: processed.stage } });
+        processed.closed = working.status === 'CLOSED';
+        processed.aiTrace?.steps.push({ node: processed.deliveryTransition?.type === 'SUMMARY' ? 'summary_delivery' : 'quote_delivery', status: 'info', reason: processed.deliveryTransition ? 'WEB_TEST_RESPONSE_ACKNOWLEDGED' : 'NO_FLOW_TRANSITION', detail: { channel: 'WEB_TEST', deliveryTransition: processed.deliveryTransition?.type ?? null, route: processed.route, stage: processed.stage } });
       }
       if (processed.newOrder) replaceClosedSessionWithNewOrder(session, working);
       else commitSessionChanges(session, working);

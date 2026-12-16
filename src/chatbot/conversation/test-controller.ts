@@ -116,6 +116,15 @@ export async function routeTestMessage(
         return;
       }
 
+      if (expressSession.flow?.stage === 'COMPLETED' || expressSession.flow?.stage === 'SUMMARY_PENDING') {
+        expressSession.history.push({ role: 'user', content: input.text });
+        if (expressSession.history.length > 40) expressSession.history.splice(0, expressSession.history.length - 40);
+        expressSession.updatedAt = Date.now();
+        deliveryStatus = 'SUPPRESSED';
+        detail = { reason: expressSession.flow.stage === 'COMPLETED' ? 'EXPRESS_BASIC_SESSION_COMPLETED' : 'SUMMARY_DELIVERY_PENDING_RECONCILIATION', aiCalled: false };
+        return;
+      }
+
       if (test.customerMessageCount >= MAX_CUSTOMER_MESSAGES) {
         pauseConversation(test, 'MESSAGE_LIMIT_REACHED');
         detail = { reason: 'MESSAGE_LIMIT_REACHED', pauseReason: test.pauseReason };
@@ -228,16 +237,17 @@ export async function routeTestMessage(
           detail = { reason: 'OUTBOUND_SEND_RESULT_UNKNOWN' };
           return;
         }
+        acknowledgeFlowDelivery(expressSession, result.deliveryTransition);
         if (!await canContinue()) {
           deliveryStatus = 'SUPPRESSED';
           detail = { reason: 'SESSION_OR_GENERATION_CHANGED_AFTER_SEND' };
           return;
         }
         deliveryStatus = 'SENT';
-        acknowledgeFlowDelivery(expressSession, result.deliveryTransition);
         result.route = (expressSession.flow?.stage === 'WAITING_PRICE_ACCEPTANCE' || expressSession.flow?.stage === 'COLLECTING_CONTACTS') ? 'B' : 'A';
         result.stage = expressSession.flow?.stage;
-        result.aiTrace?.steps.push({ node: 'quote_delivery', status: 'info', reason: 'ZALO_TEST_OUTBOUND_ACKNOWLEDGED', detail: { route: result.route, stage: result.stage, transition: result.deliveryTransition?.type ?? null } });
+        result.closed = expressSession.status === 'CLOSED';
+        result.aiTrace?.steps.push({ node: result.deliveryTransition?.type === 'SUMMARY' ? 'summary_delivery' : 'quote_delivery', status: 'info', reason: 'ZALO_TEST_OUTBOUND_ACKNOWLEDGED', detail: { route: result.route, stage: result.stage, transition: result.deliveryTransition?.type ?? null } });
         expressSession.history.push({ role: 'model', content: result.reply });
         if (expressSession.history.length > 40) expressSession.history.splice(0, expressSession.history.length - 40);
         if (result.formPath) expressSession.formSent = true;

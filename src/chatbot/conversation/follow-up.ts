@@ -37,6 +37,7 @@ setInterval(async () => {
 
   for (const [uid, sess] of zaloUserSessions.entries()) {
     const relatedIds = linkedIdsBySession.get(uid) || [uid];
+    if (sess.expressBasicSummaryStatus) continue;
     if (relatedIds.some((id) => registeredStaffIds.has(id) || compatibilityStaffIds.has(id))) continue;
     if (hasActiveTestSessionForAliases([...new Set([uid, ...getLinkedZaloIds(uid)])])) continue;
     if (sess.isPaused || sess.idleFollowUpSent || sess.currentInfo?.isComplete) continue;

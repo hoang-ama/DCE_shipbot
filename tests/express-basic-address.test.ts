@@ -46,6 +46,17 @@ test('preserves 293 phố Vọng, Hà Nội; ward and district details are not r
   assert.equal(result.geminiCalls, 0);
 });
 
+test('ordinary text address 293 phố Vọng, HN is preserved without Maps display formatting', async () => {
+  const raw = '293 phố Vọng, HN';
+  const result = await resolveExpressBasicAddress(fullDraft(), 'pickup', raw, 'CHAT');
+  assert.equal(result.valueToSave, raw);
+  assert.equal(result.state.rawAddress, raw);
+  assert.equal(result.state.normalizedAddress, raw);
+  assert.equal(result.state.city, 'Hà Nội');
+  assert.equal(result.state.status, 'RESOLVED');
+  assert.equal(result.geminiCalls, 0);
+});
+
 test('stores address when province is unknown and asks only for province/city', async () => {
   const raw = '293 phố Vọng';
   const draft = fullDraft();
@@ -80,9 +91,10 @@ test('partial city information does not reject other valid form fields', () => {
 test('Google Maps place data resolves province without requiring a ward and preserves the original URL', async () => {
   const raw = 'https://www.google.com/maps/place/Phuong+Me+Tri,+Quan+Nam+Tu+Liem,+Ha+Noi';
   const result = await resolveExpressBasicAddress(fullDraft(), 'destination', raw, 'FORM');
-  assert.equal(result.valueToSave, raw);
-  assert.equal(result.state.rawAddress, raw);
-  assert.equal(result.state.normalizedAddress, raw);
+  const displayed = `${raw} (Phuong Me Tri, Quan Nam Tu Liem, Ha Noi)`;
+  assert.equal(result.valueToSave, displayed);
+  assert.equal(result.state.rawAddress, displayed);
+  assert.equal(result.state.normalizedAddress, displayed);
   assert.equal(result.state.city, 'Hà Nội');
   assert.equal(result.state.status, 'RESOLVED');
   assert.equal(result.geminiCalls, 0);
@@ -103,18 +115,19 @@ test('short Maps URLs expand using the current parser, but keep URL as the addre
       throw new Error('Maps URL resolution must not call Gemini');
     });
     assert.equal(requests, 1);
-    assert.equal(result.valueToSave, raw);
-    assert.equal(result.state.rawAddress, raw);
-    assert.equal(result.state.normalizedAddress, raw);
+    const displayed = `${raw} (Hà Nội)`;
+    assert.equal(result.valueToSave, displayed);
+    assert.equal(result.state.rawAddress, displayed);
+    assert.equal(result.state.normalizedAddress, displayed);
     assert.equal(result.state.city, 'Hà Nội');
-    assert.equal(result.state.source, 'GOOGLE_MAPS_LOCAL_DATA');
+    assert.equal(result.state.source, 'GOOGLE_MAPS_RULE_BASE');
     assert.equal(result.geminiCalls, 0);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('An Viet short link does not infer Hanoi from its viewport or unsupported local coordinates', async () => {
+test('An Viet short link does not infer Hanoi from coordinates and may use its place text as fallback', async () => {
   const originalFetch = globalThis.fetch;
   const raw = 'https://maps.app.goo.gl/qg2pbKkZLvYfCabBA';
   const expanded = 'https://www.google.com/maps/place/B%E1%BB%87nh+Vi%E1%BB%87n+%C4%90a+Khoa+An+Vi%E1%BB%87t/@20.9967994,105.8407837,15z/data=!4m6!3m5!1s0x3135ad41926e395b:0xbea94536706a6300!8m2!3d20.997138!4d105.8422992!16s%2Fg%2F11sx4p_gcr';
@@ -125,13 +138,13 @@ test('An Viet short link does not infer Hanoi from its viewport or unsupported l
       calls++;
       throw new Error('Google Maps resolution must not call Gemini');
     });
-    assert.equal(result.valueToSave, raw);
-    assert.equal(result.state.normalizedAddress, raw);
+    assert.equal(result.valueToSave, `${raw} (Bệnh Viện Đa Khoa An Việt)`);
+    assert.equal(result.state.normalizedAddress, result.valueToSave);
     assert.equal(result.state.city, null);
     assert.equal(result.state.status, 'UNRESOLVED');
     assert.equal(result.state.reason, 'PROVINCE_REQUIRED');
-    assert.equal(result.geminiCalls, 0);
-    assert.equal(calls, 0);
+    assert.equal(result.geminiCalls, 1);
+    assert.equal(calls, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -144,11 +157,11 @@ test('Hà Đông Hải Phòng link resolves only the province, never a guessed w
   globalThis.fetch = (async () => new Response(null, { status: 302, headers: { location: expanded } })) as typeof fetch;
   try {
     const result = await resolveExpressBasicAddress(fullDraft(), 'destination', raw, 'CHAT');
-    assert.equal(result.valueToSave, raw);
-    assert.equal(result.state.normalizedAddress, raw);
+    assert.equal(result.valueToSave, `${raw} (Hà đông hải phòng)`);
+    assert.equal(result.state.normalizedAddress, result.valueToSave);
     assert.equal(result.state.city, 'Hải Phòng');
     assert.equal(result.state.status, 'RESOLVED');
-    assert.equal(result.state.source, 'GOOGLE_MAPS_LOCAL_DATA');
+    assert.equal(result.state.source, 'GOOGLE_MAPS_RULE_BASE');
     assert.equal(result.geminiCalls, 0);
     assert.doesNotMatch(result.state.normalizedAddress || '', /Đằng Hải|Hải An/u);
   } finally {
@@ -245,8 +258,8 @@ test('changing a Maps URL resolves the new city rather than carrying the prior c
     const session = sessionFor(draft);
     updateDraft(session, { pickup: first.valueToSave }, 'CHAT', { pickup: first.state });
     const changed = await resolveExpressBasicAddress(session.draft, 'pickup', newRaw, 'CHAT');
-    assert.equal(changed.valueToSave, newRaw);
-    assert.equal(changed.state.rawAddress, newRaw);
+    assert.equal(changed.valueToSave, `${newRaw} (Hải Phòng)`);
+    assert.equal(changed.state.rawAddress, changed.valueToSave);
     assert.equal(changed.state.city, 'Hải Phòng');
     assert.equal(changed.state.status, 'RESOLVED');
   } finally {

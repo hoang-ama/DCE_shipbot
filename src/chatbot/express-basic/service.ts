@@ -1,9 +1,9 @@
 import { callGemini, recentHistory, ThinkingLevel, type ModelCall } from '../services/gemini-client';
 import { chatbotAI } from '../../config/chatbot-ai';
 import { ChainError, errorDetail, safeDetail } from '../chains/trace';
-import { cleanPhoneNumber, isValidVNPhone } from '../extraction/express';
+import { cleanPhoneNumber, isGenericCargoWord, isNotValidAddress, isValidVNPhone } from '../extraction/express';
 import type { AITrace, AITraceStep } from '../../shared/types';
-import type { FormValidationIssue } from '../../modules/forms/express/types';
+import type { FormValidationIssue, FormValidationResult } from '../../modules/forms/express/types';
 import type { ExpressBasicAnalysis, ExpressBasicResponse, ExpressBasicSession, ExpressBasicDraft, ExpressContactAnalysis, ExpressShippingAnalysis } from './types';
 import { EXPRESS_BASIC_GEMINI_1_SCHEMA, EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_5_SCHEMA, EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_2_SCHEMA, EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_3_SCHEMA, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SCHEMA, EXPRESS_BASIC_GEMINI_4_SYSTEM, getExpressBasicBusinessKnowledge } from './prompt';
 import { EXPRESS_REPLIES } from './rules';
@@ -17,6 +17,8 @@ import { buildGeminiQuoteContext, getCurrentValidation, getValidCurrentQuote, is
 import type { QuoteRecord } from './pricing/types';
 import { canCollectContacts, ensureFlow, getCurrentRoute, parseExactPriceAcceptance, parseExactShippingConfirmation, resetShippingFlow, setFlowStage } from './flow';
 import { normalizeFormWeight } from '../../modules/forms/express/validator';
+import { isAllowedGoogleMapsUrl } from '../../shared/data/googleMapsLinks';
+import { extractGoogleMapsUrl } from './info/address-display';
 
 type GeminiTraceMetrics = Pick<AITrace, 'thinkingLevel' | 'thoughtsTokenCount' | 'promptTokenCount' | 'candidatesTokenCount' | 'totalTokenCount'>;
 type TokenTotals = { thoughtsTokenCount: number; promptTokenCount: number; candidatesTokenCount: number; totalTokenCount: number };
@@ -243,7 +245,300 @@ function contactFieldsOnly(analysis: ExpressContactAnalysis): ExpressBasicAnalys
   return { pickup: null, destination: null, items: null, deliveryTime: null, senderName: analysis.fields.senderName, senderPhone: analysis.fields.senderPhone, receiverName: analysis.fields.receiverName, receiverPhone: analysis.fields.receiverPhone, notes: null };
 }
 
+export function validateShippingCollectionDraft(draft: ExpressBasicDraft, pendingIssues: FormValidationIssue[] = []): FormValidationResult {
+  const rejected: FormValidationIssue[] = [];
+  const add = (field: string, code: string, message: string) => rejected.push({ field, code, message });
+  for (const field of ['pickup', 'destination'] as const) {
+    const value = draft[field];
+    const resolution = draft.addressResolution?.[field];
+    const resolutionMatchesDraft = Boolean(resolution && resolution.rawAddress.trim() === value?.trim());
+    if (resolutionMatchesDraft && resolution?.status !== 'RESOLVED') {
+      add(field, resolution?.issue?.code || 'PROVINCE_REQUIRED', resolution?.issue?.message || `Vui lòng bổ sung tỉnh/thành phố của địa chỉ ${field === 'pickup' ? 'lấy hàng' : 'giao hàng'}.`);
+    } else if (typeof value !== 'string' || !value.trim() || (!resolutionMatchesDraft && isNotValidAddress(value))) {
+      add(field, 'ADDRESS_NEED_CLARIFICATION', `Vui lòng bổ sung địa chỉ ${field === 'pickup' ? 'lấy hàng' : 'giao hàng'} có thể nhận biết được.`);
+    }
+  }
+  if (typeof draft.deliveryTime !== 'string' || !draft.deliveryTime.trim() || draft.deliveryTime.length > 2_000) {
+    add('deliveryTime', 'DELIVERY_TIME_REQUIRED', 'Vui lòng cho biết thời gian giao nhận mong muốn.');
+  }
+  if (!Array.isArray(draft.items) || draft.items.length === 0) {
+    add('items', 'CARGO_REQUIRED', 'Vui lòng cho biết loại hàng hóa cần gửi.');
+  } else {
+    for (const item of draft.items) {
+      if (typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 200 || isGenericCargoWord(item.name)) {
+        add(`items[${item.id}].name`, 'CARGO_NAME_REQUIRED', 'Vui lòng cho biết tên hàng hóa cụ thể.');
+      }
+    }
+  }
+
+  // Retain only unresolved customer-requested changes that affect one of the
+  // four collection fields. Pricing-only quantity/weight/size issues do not
+  // prevent the collection summary.
+  for (const issue of pendingIssues) {
+    const field = issue.field;
+    const itemIssue = /^items\[[^\]]+\](?:\.(?:name|operation|id))?$/u.test(field);
+    if (['pickup', 'destination', 'deliveryTime', 'items'].includes(field) || itemIssue
+      || ['ITEM_TARGET_UNCLEAR', 'ITEM_NOT_FOUND', 'INVALID_OPERATION', 'INVALID_OPERATION_TARGET', 'INVALID_ITEM'].includes(issue.code)) {
+      rejected.push(issue);
+    }
+  }
+
+  const seen = new Set<string>();
+  const unique = rejected.filter((issue) => {
+    const key = `${issue.field}:${issue.code}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return {
+    status: unique.length ? 'NEED_CLARIFICATION' : 'VALID',
+    accepted: {
+      ...(draft.pickup ? { pickup: draft.pickup } : {}),
+      ...(draft.destination ? { destination: draft.destination } : {}),
+      ...(draft.items.length ? { items: draft.items } : {}),
+      ...(draft.deliveryTime ? { deliveryTime: draft.deliveryTime } : {}),
+      ...(draft.notes ? { notes: draft.notes } : {}),
+    },
+    rejected: unique,
+  };
+}
+
+function formatShippingSummary(draft: ExpressBasicDraft): string {
+  const lines = [
+    'Dạ, em đã ghi nhận đầy đủ thông tin vận chuyển của anh/chị:',
+    '',
+    `📍 Địa chỉ lấy hàng: ${draft.pickup}`,
+    '',
+    `📍 Địa chỉ giao hàng: ${draft.destination}`,
+    '',
+    '📦 Thông tin hàng hóa:',
+  ];
+  for (const item of draft.items) {
+    const quantity = typeof item.quantity === 'number' && item.quantity > 1 ? `${item.quantity} kiện ` : '';
+    const weight = typeof item.weight === 'number' && item.weightUnit ? `${item.weight} ${item.weightUnit}` : '';
+    const dimensions = item.dimensions && [item.dimensions.length, item.dimensions.width, item.dimensions.height].every((value) => typeof value === 'number' && value > 0)
+      ? `${item.dimensions.length} × ${item.dimensions.width} × ${item.dimensions.height} cm` : '';
+    lines.push(`• ${quantity}${item.name}${weight ? ` — ${weight}` : ''}${dimensions ? `${weight ? ', ' : ' — '}${dimensions}` : ''}`);
+  }
+  lines.push('', `🕒 Thời gian giao nhận: ${draft.deliveryTime}`);
+  if (draft.notes.trim()) lines.push('', `📝 Ghi chú: ${draft.notes.trim()}`);
+  lines.push(
+    '',
+    'Thông tin của anh/chị đã được ghi nhận. Nhân viên Đi Chung sẽ tiếp nhận và liên hệ hỗ trợ anh/chị trong thời gian sớm nhất ạ.',
+    '',
+    'Em cảm ơn anh/chị đã sử dụng dịch vụ Đi Chung!',
+  );
+  return lines.join('\n');
+}
+
+function isCollectionBlockingIssue(issue: FormValidationIssue): boolean {
+  return ['pickup', 'destination', 'deliveryTime', 'items'].includes(issue.field)
+    || /^items\[[^\]]+\](?:\.(?:name|operation|id))?$/u.test(issue.field)
+    || ['ITEM_TARGET_UNCLEAR', 'ITEM_NOT_FOUND', 'INVALID_OPERATION', 'INVALID_OPERATION_TARGET', 'INVALID_ITEM', 'INVALID_PATCH'].includes(issue.code);
+}
+
+async function processExpressBasicCollection(
+  session: ExpressBasicSession,
+  message: string,
+  call: ModelCall,
+  options: ExpressBasicProcessOptions,
+): Promise<ExpressBasicResponse> {
+  const startedAt = Date.now();
+  const steps: AITraceStep[] = [{ node: 'express_basic', status: 'info', reason: 'EXPRESS_BASIC_SHIPPING_COLLECTION', detail: { architecture: 'EXPRESS_BASIC', sessionId: session.sessionId } }];
+  const tokenTotals: TokenTotals = { thoughtsTokenCount: 0, promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 };
+  let spamAssessment: ExpressBasicResponse['spamAssessment'] = { isSpam: false, reason: 'NOT_ASSESSED' };
+  const currentFlow = ensureFlow(session);
+  const suppressed = (reason: string): ExpressBasicResponse => {
+    steps.push({ node: 'express_session_control', status: 'skip', reason });
+    session.history.push({ role: 'user', content: message });
+    if (session.history.length > 40) session.history.splice(0, session.history.length - 40);
+    session.updatedAt = Date.now();
+    return {
+      architecture: 'EXPRESS_BASIC', intent: null, reply: '', formPath: null,
+      route: 'A', stage: currentFlow.stage, formSent: session.formSent,
+      closed: session.status === 'CLOSED', suppressed: true,
+      draft: session.draft, draftVersion: session.draftVersion,
+      aiTrace: makeTrace(startedAt, '', steps, 'rule', 'RULE_BASE', reason, metrics(tokenTotals)),
+    };
+  };
+
+  if (session.status === 'CLOSED' && currentFlow.stage === 'COMPLETED') return suppressed('EXPRESS_BASIC_SESSION_COMPLETED');
+  if (currentFlow.stage === 'SUMMARY_PENDING') return suppressed('EXPRESS_BASIC_SUMMARY_DELIVERY_PENDING_RECONCILIATION');
+
+  session.quoteHistory ||= [];
+  session.pendingUpdateIssues ||= [];
+  const oldDraft = session.draft as Partial<ExpressBasicDraft>;
+  session.draft = { ...createEmptyDraft(), ...session.draft,
+    senderName: oldDraft.senderName ?? null, senderPhone: oldDraft.senderPhone ?? null,
+    receiverName: oldDraft.receiverName ?? null, receiverPhone: oldDraft.receiverPhone ?? null };
+  currentFlow.stage = 'COLLECTING_SHIPPING';
+  currentFlow.confirmationVersion = null;
+  currentFlow.confirmedShippingVersion = null;
+  currentFlow.acceptedQuoteVersion = null;
+  session.lastIntent = undefined;
+  const history = recentHistory(session.history, message).slice(-7);
+  const privateValues: string[] = [];
+  const checkContinue = async (stage: string) => {
+    if (options.shouldContinue && !await options.shouldContinue()) throw new Error(`EXPRESS_BASIC_SUPERSEDED:${stage}`);
+  };
+  const addUsageFrom = (detail?: Record<string, unknown>) => addUsage(tokenTotals, detail);
+  const recordGeminiTrace = (
+    node: string, component: string, prompt: string, schema: unknown, input: unknown,
+    result: { value: unknown; detail: Record<string, unknown> }, parsed: unknown, elapsedMs: number,
+  ) => steps.push({
+    node, status: 'ok', reason: `${component}_COMPLETED`, elapsedMs,
+    detail: traceDetail({ component, input, systemPrompt: prompt, jsonSchema: schema,
+      rawOutput: result.detail?.rawOutput ?? JSON.stringify(result.value), parsedOutput: parsed,
+      requestConfig: { model: chatbotAI.gemini.model, thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: chatbotAI.gemini.timeoutMs },
+      tokenUsage: result.detail?.metadata || null, elapsedMs }, privateValues) as Record<string, unknown>,
+  });
+  const finish = (
+    reply: string, validation: FormValidationResult, replySource: NonNullable<AITrace['replySource']>,
+    source: AITrace['source'], intent: ExpressBasicResponse['intent'], transition?: ExpressBasicResponse['deliveryTransition'], reason = 'SHIPPING_COLLECTION_RESPONSE',
+  ): ExpressBasicResponse => {
+    session.history.push({ role: 'user', content: message }, { role: 'model', content: reply });
+    if (session.history.length > 40) session.history.splice(0, session.history.length - 40);
+    session.updatedAt = Date.now();
+    const elapsedMs = Date.now() - startedAt;
+    steps.push({ node: 'final', status: 'ok', reason, detail: safeDetail({ architecture: 'EXPRESS_BASIC', replySource, elapsedMs }) });
+    return {
+      architecture: 'EXPRESS_BASIC', intent, route: 'A', stage: currentFlow.stage,
+      ...(transition ? { deliveryTransition: transition } : {}),
+      reply, formPath: null, formSent: session.formSent, closed: session.status === 'CLOSED',
+      draft: session.draft, draftVersion: session.draftVersion, validation,
+      spamAssessment,
+      aiTrace: { source, reason, architecture: 'EXPRESS_BASIC', replySource, ...metrics(tokenTotals), elapsedMs, steps },
+    };
+  };
+
+  try {
+    await checkContinue('BEFORE_GEMINI_1');
+    const initialValidation = validateShippingCollectionDraft(session.draft, session.pendingUpdateIssues);
+    const firstInput = {
+      message, history, businessKnowledge: getExpressBasicBusinessKnowledge(),
+      currentDraft: session.draft,
+      currentValidation: initialValidation,
+    };
+    steps.push({ node: 'draft_read', status: 'info', reason: 'COLLECTION_DRAFT_SENT_TO_GEMINI_1', detail: safeDetail({ draftVersion: session.draftVersion, currentDraft: session.draft, currentValidation: initialValidation }) });
+    const firstStarted = Date.now();
+    const firstCall = await call(EXPRESS_BASIC_GEMINI_1_SYSTEM, firstInput, EXPRESS_BASIC_GEMINI_1_SCHEMA, ThinkingLevel.MINIMAL);
+    await checkContinue('AFTER_GEMINI_1');
+    addUsageFrom(firstCall.detail);
+    let analysis: ExpressShippingAnalysis;
+    try { analysis = validateShippingAnalysis(firstCall.value); }
+    catch (error) { throw new ChainError('GEMINI_INVALID_RESPONSE', errorDetail(error)); }
+    spamAssessment = analysis.spamAssessment;
+    recordGeminiTrace('gemini_1_shipping_extraction', 'GEMINI_1', EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_1_SCHEMA, firstInput, firstCall, analysis, Date.now() - firstStarted);
+
+    const patch: Record<string, unknown> = {};
+    for (const field of ['pickup', 'destination', 'deliveryTime', 'notes'] as const) {
+      const value = analysis.fields[field];
+      if (value !== null) patch[field] = value;
+    }
+    if (analysis.fields.items !== null) patch.items = analysis.fields.items;
+
+    // Plain-text collection behavior remains unchanged. Google Maps links get
+    // the existing address resolver's Maps-only Vietmap branch before the
+    // collected value is persisted.
+    const addressUpdates: Partial<Record<'pickup' | 'destination', import('../../modules/forms/express/types').ExpressAddressResolutionState>> = {};
+    const mapsProvinceModelCall: ModelCall = async (system, input, schema, callOptions) => {
+      await checkContinue('BEFORE_MAPS_PROVINCE_EXTRACTION');
+      const result = await call(system, input, schema, callOptions);
+      addUsageFrom(result.detail);
+      await checkContinue('AFTER_MAPS_PROVINCE_EXTRACTION');
+      return result;
+    };
+    for (const field of ADDRESS_FIELDS) {
+      const value = patch[field];
+      if (typeof value !== 'string') continue;
+      const originalUrl = extractGoogleMapsUrl(value);
+      if (!originalUrl || !isAllowedGoogleMapsUrl(originalUrl)) continue;
+      await checkContinue(`BEFORE_MAPS_ADDRESS_${field.toUpperCase()}`);
+      const resolution = await resolveExpressBasicAddress(
+        session.draft,
+        field,
+        value,
+        'CHAT',
+        mapsProvinceModelCall,
+        async () => { await checkContinue(`MAPS_ADDRESS_${field.toUpperCase()}`); return true; },
+        history,
+      );
+      await checkContinue(`AFTER_MAPS_ADDRESS_${field.toUpperCase()}`);
+      steps.push(...resolution.traceSteps);
+      addressUpdates[field] = resolution.state;
+      if (resolution.valueToSave) patch[field] = resolution.valueToSave;
+      else delete patch[field];
+    }
+
+    const update = updateDraft(session, patch, 'CHAT', addressUpdates, { collectionMode: true });
+    clearResolvedPendingUpdateIssues(session, update.acceptedFields);
+    const rejectedNow = update.rejectedFields.filter(isCollectionBlockingIssue);
+    for (const field of analysis.unresolvedFields) {
+      const normalized = field.trim();
+      if (['pickup', 'destination', 'deliveryTime', 'items'].includes(normalized)
+        && !rejectedNow.some((issue) => issue.field === normalized)) {
+        rejectedNow.push({ field: normalized, code: 'NEEDS_CLARIFICATION', message: `Cần làm rõ ${normalized === 'pickup' ? 'địa chỉ lấy hàng' : normalized === 'destination' ? 'địa chỉ giao hàng' : normalized === 'deliveryTime' ? 'thời gian giao nhận' : 'thông tin hàng hóa'}.` });
+      }
+    }
+    session.pendingUpdateIssues = (session.pendingUpdateIssues || []).filter(isCollectionBlockingIssue);
+    rememberPendingUpdateIssues(session, rejectedNow, session.draft);
+    const validation = validateShippingCollectionDraft(session.draft, session.pendingUpdateIssues);
+    steps.push({ node: 'shipping_collection_validation', status: validation.status === 'VALID' ? 'ok' : 'info', reason: validation.status === 'VALID' ? 'FOUR_REQUIRED_FIELDS_ACCEPTED' : 'COLLECTION_NEEDS_CLARIFICATION', detail: traceDetail({ acceptedFields: update.acceptedFields, changedFields: update.changedFields, rejected: validation.rejected, missingFields: validation.rejected.map((issue) => issue.field), draftVersionBefore: update.versionBefore, draftVersionAfter: update.versionAfter }) as Record<string, unknown> });
+    if (update.changedFields.length) steps.push({ node: 'draft_update', status: 'ok', reason: 'COLLECTION_DRAFT_UPDATED', detail: traceDetail({ acceptedFields: update.acceptedFields, changedFields: update.changedFields, draftVersionBefore: update.versionBefore, draftVersionAfter: update.versionAfter }) as Record<string, unknown> });
+
+    const shippingComplete = validation.status === 'VALID' && validation.rejected.length === 0;
+    steps.push({ node: 'shipping_collection_completeness', status: shippingComplete ? 'ok' : 'info', reason: shippingComplete ? 'SHIPPING_COLLECTION_COMPLETE' : 'SHIPPING_COLLECTION_INCOMPLETE', detail: { requiredFields: ['pickup', 'destination', 'items', 'deliveryTime'], optionalFields: ['notes', 'weight', 'dimensions'], missingFields: validation.rejected.map((issue) => issue.field) } });
+    if (analysis.spamAssessment) spamAssessment = analysis.spamAssessment;
+
+    if (analysis.stopRequested) {
+      const reply = EXPRESS_REPLIES.closing;
+      steps.push({ node: 'rule_base_reply', status: 'ok', reason: 'CUSTOMER_STOP_REQUEST', detail: { replySource: 'RULE_BASE' } });
+      return finish(reply, validation, 'RULE_BASE', 'rule', 'STOP', undefined, 'CUSTOMER_STOP_REQUEST');
+    }
+
+    if (shippingComplete) {
+      const reply = formatShippingSummary(session.draft);
+      currentFlow.stage = 'SUMMARY_PENDING';
+      session.lastValidation = validation;
+      steps.push({ node: 'express_summary_prepared', status: 'ok', reason: 'SUMMARY_AWAITING_OUTBOUND_ACK', detail: { draftVersion: session.draftVersion } });
+      steps.push({ node: 'rule_base_reply', status: 'ok', reason: 'FIXED_SHIPPING_SUMMARY', detail: { replySource: 'RULE_BASE', includesQuote: false } });
+      return finish(reply, validation, 'RULE_BASE', 'rule', 'PROVIDE_INFO', { type: 'SUMMARY', draftVersion: session.draftVersion }, 'SUMMARY_PENDING');
+    }
+
+    await checkContinue('BEFORE_GEMINI_2');
+    const finalInput = {
+      message, history, businessKnowledge: getExpressBasicBusinessKnowledge(),
+      currentDraft: session.draft, acceptedFields: update.acceptedFields,
+      rejectedFields: validation.rejected, missingFields: validation.rejected.map((issue) => issue.field),
+      shippingComplete: false,
+    };
+    const finalStarted = Date.now();
+    const finalCall = await call(EXPRESS_BASIC_GEMINI_2_SYSTEM, finalInput, EXPRESS_BASIC_GEMINI_2_SCHEMA, ThinkingLevel.MINIMAL);
+    await checkContinue('AFTER_GEMINI_2');
+    addUsageFrom(finalCall.detail);
+    const final = validateFinalResponse(finalCall.value);
+    recordGeminiTrace('gemini_2_clarification', 'GEMINI_2', EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_2_SCHEMA, finalInput, finalCall, final, Date.now() - finalStarted);
+    const reply = final.reply || EXPRESS_REPLIES.informationRejected;
+    steps.push({ node: 'rule_base_reply', status: final.reply ? 'info' : 'ok', reason: final.reply ? 'GEMINI_2_CLARIFICATION' : 'FIXED_CLARIFICATION_FALLBACK', detail: { replySource: final.reply ? 'GEMINI' : 'RULE_BASE' } });
+    session.lastValidation = validation;
+    return finish(reply, validation, final.reply ? 'GEMINI' : 'RULE_BASE', final.reply ? 'gemini' : 'rule', 'PROVIDE_INFO', undefined, 'COLLECTION_CLARIFICATION');
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('EXPRESS_BASIC_SUPERSEDED')) {
+      steps.push({ node: 'express_basic_generation', status: 'skip', reason: 'HUMAN_HANDOVER_SUPERSEDED' });
+      return { architecture: 'EXPRESS_BASIC', intent: null, reply: '', formPath: null, formSent: session.formSent, closed: session.status === 'CLOSED', suppressed: true, draft: session.draft, draftVersion: session.draftVersion, route: 'A', stage: currentFlow.stage, aiTrace: makeTrace(startedAt, '', steps, 'rule', 'RULE_BASE', 'HUMAN_HANDOVER_SUPERSEDED', metrics(tokenTotals)) };
+    }
+    const errorCode = error instanceof ChainError ? error.code : 'GEMINI_ERROR';
+    steps.push({ node: 'gemini_failure', status: 'error', reason: errorCode, detail: safeDetail({ requestConfig: { model: chatbotAI.gemini.model, thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: chatbotAI.gemini.timeoutMs }, errorCode, error: error instanceof Error ? error.message : String(error) }) });
+    const validation = validateShippingCollectionDraft(session.draft, session.pendingUpdateIssues);
+    return { architecture: 'EXPRESS_BASIC', intent: null, reply: '', formPath: null, formSent: session.formSent, closed: session.status === 'CLOSED', geminiFailureCode: errorCode, draft: session.draft, draftVersion: session.draftVersion, validation, spamAssessment, route: 'A', stage: currentFlow.stage, aiTrace: makeTrace(startedAt, '', steps, 'error', 'RULE_BASE', errorCode, metrics(tokenTotals)) };
+  }
+}
+
 export async function processExpressBasic(session: ExpressBasicSession, message: string, call: ModelCall = callGemini, options: ExpressBasicProcessOptions = {}): Promise<ExpressBasicResponse> {
+  return processExpressBasicCollection(session, message, call, options);
+}
+
+async function processExpressBasicLegacy(session: ExpressBasicSession, message: string, call: ModelCall = callGemini, options: ExpressBasicProcessOptions = {}): Promise<ExpressBasicResponse> {
   const receivedAt = options.receivedAt ?? Date.now();
   const startedAt = Date.now();
   const steps: AITraceStep[] = [];
