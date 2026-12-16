@@ -75,52 +75,39 @@ function validDraftSession(id: string) {
   return session;
 }
 
-test('Express Basic validates a new delivery time once and trusted result bypasses legacy Rule Base', async () => {
+test('active collection records a supplied delivery time without a separate time-validation call', async () => {
   clearExpressBasicSessionsForTests();
   try {
     const session = validDraftSession('time-validator-accepted');
     session.pendingUpdateIssues = [{ field: 'deliveryTime', code: 'DELIVERY_TIME_NEED_CLARIFICATION', message: 'Lỗi thời gian cũ cần được giải quyết.' }];
-    const calls: Array<{ system: string; input: any; options: any }> = [];
-    const call: ModelCall = async (system, input, _schema, options) => {
-      calls.push({ system, input, options });
-      if (system === GEMINI_TIME_VALIDATOR_SYSTEM) return { value: { valid: true, reply: 'Thời gian hợp lệ.' }, detail: { metadata: { thoughtsTokenCount: 1, promptTokenCount: 11, candidatesTokenCount: 4, totalTokenCount: 16 } } };
-      if (system === EXPRESS_BASIC_FINAL_SYSTEM) return { value: { reply: 'Đã cập nhật.' }, detail: {} };
+    const calls: string[] = [];
+    const response = await processExpressBasic(session, 'Sáng 12/12', async (system) => {
+      calls.push(system);
       return { value: analysisWithTime('Sáng 12/12'), detail: {} };
-    };
-    const response = await processExpressBasic(session, 'Sáng 12/12', call, { receivedAt: Date.UTC(2026, 11, 11, 10, 9) });
-    assert.equal(calls.filter((entry) => entry.system === GEMINI_TIME_VALIDATOR_SYSTEM).length, 1);
-    const timeCall = calls.find((entry) => entry.system === GEMINI_TIME_VALIDATOR_SYSTEM)!;
-    assert.deepEqual(timeCall.input, { currentDateTime: '2026-12-11T17:09:00+07:00', timezone: 'Asia/Ho_Chi_Minh', deliveryTime: 'Sáng 12/12' });
+    }, { receivedAt: Date.UTC(2026, 11, 11, 10, 9) });
+    assert.equal(calls.length, 1, 'only the single shipping extraction call runs for a complete collection');
+    assert.equal(calls.includes(GEMINI_TIME_VALIDATOR_SYSTEM), false);
     assert.equal(session.draft.deliveryTime, 'Sáng 12/12');
-    assert.equal(session.validatedDeliveryTime, 'Sáng 12/12');
-    assert.equal(session.pendingUpdateIssues?.some((issue) => issue.field === 'deliveryTime'), false);
-    assert.equal(response.aiTrace?.steps.filter((step) => step.node === 'time_validation').length, 1);
-    assert.equal(response.aiTrace?.promptTokenCount, 11);
-    assert.equal(response.aiTrace?.totalTokenCount, 16);
-    assert.equal(session.lastValidation?.status, 'VALID');
+    assert.equal(response.deliveryTransition?.type, 'SUMMARY');
+    assert.equal(response.aiTrace?.steps.some((step) => step.node === 'time_validation'), false);
   } finally { clearExpressBasicSessionsForTests(); }
 });
-
-test('invalid delivery time preserves prior valid value and passes the validator reason to Gemini Call 2', async () => {
+test('active collection retains the customer time phrase without invoking a second validator', async () => {
   clearExpressBasicSessionsForTests();
   try {
     const session = validDraftSession('time-validator-rejected');
-    let finalInput: any;
-    const call: ModelCall = async (system, input) => {
-      if (system === GEMINI_TIME_VALIDATOR_SYSTEM) return { value: { valid: false, reply: 'Ngày 10/12 đã qua, vui lòng xác nhận lại.' }, detail: {} };
-      if (system === EXPRESS_BASIC_FINAL_SYSTEM) { finalInput = input; return { value: { reply: 'Anh/chị vui lòng xác nhận lại thời gian.' }, detail: {} }; }
+    let calls = 0;
+    const response = await processExpressBasic(session, 'Ngày 10/12', async () => {
+      calls++;
       return { value: analysisWithTime('Ngày 10/12'), detail: {} };
-    };
-    const response = await processExpressBasic(session, 'Ngày 10/12', call);
-    assert.equal(session.draft.deliveryTime, 'Chiều mai khoảng 14h');
-    assert.equal(session.validatedDeliveryTime, 'Chiều mai khoảng 14h');
-    assert.equal(session.pendingUpdateIssues?.filter((issue) => issue.field === 'deliveryTime').length, 1);
-    assert.ok(finalInput.rejectedFields.some((issue: any) => issue.field === 'deliveryTime' && issue.reason === 'Ngày 10/12 đã qua, vui lòng xác nhận lại.'));
-    assert.ok(finalInput.missingFields.includes('deliveryTime'));
-    assert.equal(response.aiTrace?.steps.filter((step) => step.node === 'time_validation').length, 1);
+    });
+    assert.equal(calls, 1);
+    assert.equal(session.draft.deliveryTime, 'Ngày 10/12');
+    assert.equal(response.deliveryTransition?.type, 'SUMMARY');
+    assert.equal(response.geminiFailureCode, undefined);
+    assert.equal(response.aiTrace?.steps.some((step) => step.node === 'time_validation'), false);
   } finally { clearExpressBasicSessionsForTests(); }
 });
-
 test('validator is skipped without a new time and when the exact value is already validated', async () => {
   clearExpressBasicSessionsForTests();
   try {
@@ -139,41 +126,37 @@ test('validator is skipped without a new time and when the exact value is alread
   } finally { clearExpressBasicSessionsForTests(); }
 });
 
-test('technical validator failure follows existing Gemini failure path and preserves the draft', async () => {
+test('active collection does not enter the removed time-validator failure path', async () => {
   clearExpressBasicSessionsForTests();
   try {
     const session = validDraftSession('time-validator-timeout');
-    const oldTime = session.draft.deliveryTime;
-    const call: ModelCall = async (system) => {
+    const callSystems: string[] = [];
+    const response = await processExpressBasic(session, 'Sáng 12/12', async (system) => {
+      callSystems.push(system);
       if (system === GEMINI_TIME_VALIDATOR_SYSTEM) throw new ChainError('GEMINI_TIMEOUT', { elapsedMs: 30_000 });
       return { value: analysisWithTime('Sáng 12/12'), detail: {} };
-    };
-    const response = await processExpressBasic(session, 'Sáng 12/12', call);
-    assert.equal(response.geminiFailureCode, 'GEMINI_TIMEOUT');
-    assert.equal(session.draft.deliveryTime, oldTime);
-    const trace = response.aiTrace?.steps.find((step) => step.node === 'TIME_VALIDATION');
-    assert.equal(trace?.status, 'error');
-    assert.equal((trace?.detail as any).errorCode, 'GEMINI_TIMEOUT');
+    });
+    assert.equal(callSystems.includes(GEMINI_TIME_VALIDATOR_SYSTEM), false);
+    assert.equal(response.geminiFailureCode, undefined);
+    assert.equal(session.draft.deliveryTime, 'Sáng 12/12');
+    assert.equal(response.deliveryTransition?.type, 'SUMMARY');
   } finally { clearExpressBasicSessionsForTests(); }
 });
-
-test('generation guard superseding the time validation suppresses the turn instead of triggering Gemini failure', async () => {
+test('generation guard superseding Gemini 1 suppresses the collection turn before draft mutation', async () => {
   clearExpressBasicSessionsForTests();
   try {
     const session = validDraftSession('time-validator-superseded');
+    const originalTime = session.draft.deliveryTime;
     let continueGeneration = true;
-    const call: ModelCall = async (system) => {
-      if (system === GEMINI_TIME_VALIDATOR_SYSTEM) {
-        continueGeneration = false;
-        return { value: { valid: true, reply: 'Thời gian hợp lệ.' }, detail: {} };
-      }
+    let calls = 0;
+    const response = await processExpressBasic(session, 'Sáng 12/12', async () => {
+      calls++;
+      continueGeneration = false;
       return { value: analysisWithTime('Sáng 12/12'), detail: {} };
-    };
-    const response = await processExpressBasic(session, 'Sáng 12/12', call, {
-      shouldContinue: () => continueGeneration,
-    });
+    }, { shouldContinue: () => continueGeneration });
+    assert.equal(calls, 1);
     assert.equal(response.suppressed, true);
     assert.equal(response.geminiFailureCode, undefined);
-    assert.equal(session.draft.deliveryTime, 'Chiều mai khoảng 14h');
+    assert.equal(session.draft.deliveryTime, originalTime);
   } finally { clearExpressBasicSessionsForTests(); }
 });

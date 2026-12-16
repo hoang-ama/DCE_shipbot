@@ -179,7 +179,7 @@ test('optional rejected fields do not persist as pricing blockers, while a corre
   clearExpressBasicSessionsForTests();
 });
 
-test('a malformed optional weight update is retained as a pricing validation issue but does not block collection summary', async () => {
+test('malformed optional weight update does not block the four-field collection summary', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('partial-invalid-weight-update');
   updateDraft(current, fullShipping, 'FORM');
@@ -189,7 +189,7 @@ test('a malformed optional weight update is retained as a pricing validation iss
     items: [{ operationId: 'weight-change', operation: 'UPDATE', id: itemId, name: null, quantity: null, weight: -5, weightUnit: 'kg', dimensions: null }],
   } }), { reply: 'Anh/chị vui lòng xác nhận lại cân nặng giúp em ạ.' }));
   assert.equal(current.draft.items[0].weight, 5);
-  assert.equal(getCurrentValidation(current).status, 'NEED_CLARIFICATION');
+  assert.equal(result.validation?.status, 'VALID');
   assert.equal(current.quoteHistory.length, 0);
   assert.equal(result.geminiFailureCode, undefined);
   assert.equal(result.deliveryTransition?.type, 'SUMMARY');
@@ -197,7 +197,6 @@ test('a malformed optional weight update is retained as a pricing validation iss
   assert.ok(result.aiTrace?.steps.some((step) => step.node === 'shipping_collection_validation' && step.reason === 'FOUR_REQUIRED_FIELDS_ACCEPTED'));
   clearExpressBasicSessionsForTests();
 });
-
 test('a greeting uses Gemini 1 then Gemini 2 because the four required fields are missing', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('unified-greeting');

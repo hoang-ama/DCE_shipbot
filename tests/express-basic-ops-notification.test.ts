@@ -289,7 +289,7 @@ test('formatter omits unrecorded optional customer and note fields', () => {
   assert.doesNotMatch(text, /📝 Ghi chú:/u);
 });
 
-test('Express Basic sends Ops notice only after delivered shipping confirmation', async () => {
+test('Express Basic collection sends a fixed summary without notifying Ops or pricing', async () => {
   const db = installOpsAccounts(['linked-ops-user']);
   const oldRoutes = pricingState.activeStandardRoutes;
   pricingState.activeStandardRoutes = [];
@@ -297,7 +297,7 @@ test('Express Basic sends Ops notice only after delivered shipping confirmation'
     const session = makeSession('TEST');
     session.draft.items[0].weight = null;
     session.draft.deliveryTime = '';
-    const baseFields: ExpressBasicAnalysis['fields'] = {
+    const fields: ExpressBasicAnalysis['fields'] = {
       pickup: null,
       destination: null,
       items: [{ operationId: 'update-fruit', operation: 'UPDATE', id: 'item-1', name: 'Hoa quả', quantity: 2, weight: 5, weightUnit: 'kg', dimensions: { length: 30, width: 20, height: 15 } }],
@@ -308,43 +308,24 @@ test('Express Basic sends Ops notice only after delivered shipping confirmation'
       receiverPhone: null,
       notes: null,
     };
-    const analysis: ExpressBasicAnalysis = {
-      fields: baseFields,
-      unresolvedFields: [],
-      requestQuote: false,
-      stopRequested: false,
-      spamAssessment: { isSpam: false, reason: 'shipping details provided' },
-      reply: 'Em đã nhận thông tin.',
-    };
-    let calls = 0;
-    const modelCall: ModelCall = async (system) => {
-      if (system === GEMINI_TIME_VALIDATOR_SYSTEM) return { value: { valid: true, reply: 'Thời gian hợp lệ.' }, detail: {} };
-      calls++;
-      return { value: calls === 1 ? analysis : { reply: 'Em đã cập nhật.' }, detail: {} };
-    };
+    const modelCall: ModelCall = async () => ({
+      value: { fields, unresolvedFields: [], spamAssessment: { isSpam: false, reason: 'shipping details provided' } },
+      detail: {},
+    });
     const sent: string[] = [];
-    const options = { opsMessageSender: async (_userId: string, text: string) => { sent.push(text); return { success: true }; } };
+    const first = await processExpressBasic(session, 'Bổ sung 5kg hoa quả, chiều mai', modelCall, {
+      opsMessageSender: async (_userId: string, text: string) => { sent.push(text); return { success: true }; },
+    });
 
-    const first = await processExpressBasic(session, 'Bổ sung 5kg hoa quả, chiều mai', modelCall, options);
     assert.equal(first.validation?.status, 'VALID');
+    assert.equal(first.deliveryTransition?.type, 'SUMMARY');
     assert.equal(first.quote, undefined);
-    assert.equal(first.deliveryTransition?.type, 'SHIPPING_CONFIRMATION');
     assert.equal(sent.length, 0);
+    assert.equal(db.queryCount(), 0);
 
     acknowledgeFlowDelivery(session, first.deliveryTransition);
-    await processExpressBasic(session, '1', modelCall, options);
-    assert.equal(sent.length, 1);
-    assert.match(sent[0], /^⚠️ ĐÂY CHỈ LÀ TEST – KHÔNG XỬ LÝ ĐƠN HÀNG/u);
-    assert.equal(session.opsNotification?.status, 'SENT');
-
-    const repeatedAnalysis: ExpressBasicAnalysis = {
-      ...analysis,
-      fields: { ...baseFields, items: null, deliveryTime: null },
-      reply: 'Thông tin đã được ghi nhận.',
-    };
-    const replayCall: ModelCall = async () => ({ value: repeatedAnalysis, detail: {} });
-    await processExpressBasic(session, 'Tôi đã gửi thông tin rồi', replayCall, options);
-    assert.equal(sent.length, 1);
+    assert.equal(session.status, 'CLOSED');
+    assert.equal(sent.length, 0);
   } finally {
     db.restore();
     pricingState.activeStandardRoutes = oldRoutes;

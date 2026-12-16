@@ -41,13 +41,13 @@ test('Rule Base matches short aliases case-insensitively and respects word bound
   }
 });
 
-test('short alias ambiguity falls through Province Extractor and prices Hải Phòng to Hà Nội', async () => {
+test('active Express Basic collection preserves addresses and summarizes without legacy province or pricing calls', async () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('province-alias-integration');
   const pickup = '17 Đà Nẵng, Ngô Quyền, Hải Phòng';
   const destination = '23 Nam Định, Hai Bà Trưng, HN';
   const customerMessage = 'Lấy tại 17 Đà Nẵng, Ngô Quyền, Hải Phòng; giao 23 Nam Định, Hai Bà Trưng, HN. Tài liệu 0.5 kg, trong hôm nay.';
-  const analysis: ExpressBasicAnalysis = {
+  const shipping: ExpressBasicAnalysis = {
     fields: {
       pickup,
       destination,
@@ -56,40 +56,24 @@ test('short alias ambiguity falls through Province Extractor and prices Hải Ph
       receiverName: null, receiverPhone: null, notes: null,
     },
     unresolvedFields: [], requestQuote: false, stopRequested: false,
-    spamAssessment: { isSpam: false, reason: 'normal delivery request' }, reply: 'Đã ghi nhận.',
+    spamAssessment: { isSpam: false, reason: 'normal delivery request' }, reply: '',
   };
-  const callOrder: string[] = [];
-  const model: ModelCall = async (system, input) => {
-    callOrder.push(system);
-    if (system === EXPRESS_BASIC_SYSTEM) return { value: analysis, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
-    if (system === GEMINI_TIME_VALIDATOR_SYSTEM) return { value: { valid: true, reply: '' }, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
-    if (system === PROVINCE_EXTRACTION_SYSTEM) {
-      const address = (input as { address: string }).address;
-      return { value: { city: address === pickup ? 'Hải Phòng' : 'Hà Nội' }, detail: { metadata: { promptTokenCount: 3, totalTokenCount: 3 } } };
-    }
-    assert.equal(system, EXPRESS_BASIC_FINAL_SYSTEM);
-    return { value: { reply: 'Dạ, em đã ghi nhận thông tin.' }, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
+  const calls: string[] = [];
+  const model: ModelCall = async (system) => {
+    calls.push(system);
+    assert.equal(system, EXPRESS_BASIC_SYSTEM);
+    return { value: shipping, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
   };
 
   const result = await processExpressBasic(session, customerMessage, model, { channel: 'WEB_TEST' });
+  assert.deepEqual(calls, [EXPRESS_BASIC_SYSTEM]);
   assert.equal(result.draft.pickup, pickup);
   assert.equal(result.draft.destination, destination);
-  assert.equal(result.draft.addressResolution?.pickup?.city, 'Hải Phòng');
-  assert.equal(result.draft.addressResolution?.destination?.city, 'Hà Nội');
-  assert.equal(result.draft.addressResolution?.pickup?.status, 'RESOLVED');
-  assert.equal(result.draft.addressResolution?.destination?.status, 'RESOLVED');
   assert.equal(result.validation?.status, 'VALID');
-  assert.equal(callOrder.filter((system) => system === PROVINCE_EXTRACTION_SYSTEM).length, 2);
-
-  const adapted = adaptExpressDraftToPricing(result.draft);
-  assert.equal(adapted.ok, true);
-  if (!adapted.ok) return;
-  assert.equal(adapted.shippingInfo.sender.city, 'Hải Phòng');
-  assert.equal(adapted.shippingInfo.receiver.city, 'Hà Nội');
-  assert.equal(calculateDCExpressPriceFromShippingInfo(adapted.shippingInfo).hasStandardPrice, true);
-  assert.equal(result.quoteVersion, undefined, 'complete shipping awaits the customer confirmation before pricing');
-  assert.equal(result.deliveryTransition?.type, 'SHIPPING_CONFIRMATION');
-  acknowledgeFlowDelivery(session, result.deliveryTransition);
-  const quote = await processExpressBasic(session, '1', model, { channel: 'WEB_TEST' });
-  assert.ok(quote.quoteVersion && quote.quoteVersion > 0);
+  assert.equal(result.quoteVersion, undefined);
+  assert.equal(result.quote, undefined);
+  assert.equal(result.deliveryTransition?.type, 'SUMMARY');
+  assert.match(result.reply, /17 Đà Nẵng, Ngô Quyền, Hải Phòng/u);
+  assert.match(result.reply, /23 Nam Định, Hai Bà Trưng, HN/u);
+  assert.ok(!result.aiTrace?.steps.some((step) => step.node === 'province_extraction' || step.node === 'pricing_calculation'));
 });

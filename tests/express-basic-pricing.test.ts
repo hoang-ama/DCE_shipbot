@@ -215,27 +215,30 @@ test('pending invalid edit blocks current quote and never reuses the preceding p
   clearExpressBasicSessionsForTests();
 });
 
-test('Gemini 1 and Gemini 2 receive current validation without a stale quote', async () => {
+test('active collection does not pass stale quote data or invoke pricing for an incomplete pricing edit', async () => {
   clearExpressBasicSessionsForTests();
   const session = readySession('quote-inquiry-invalid');
-  maybeGenerateQuote(session, { source: 'CHAT' });
+  const existingQuote = maybeGenerateQuote(session, { source: 'CHAT' }).quote;
   rememberPendingUpdateIssues(session, [{ field: 'items[cargo-1].weight', code: 'INVALID_REQUESTED_UPDATE', message: 'Cân nặng thay đổi chưa được áp dụng.' }]);
   let extractionInput: any;
-  let finalInput: any;
-  const call: ModelCall = async (system, input) => {
-    if (system === GEMINI_TIME_VALIDATOR_SYSTEM) return { value: { valid: true, reply: 'Thời gian hợp lệ.' }, detail: {} };
-    if (system === EXPRESS_BASIC_GEMINI_1_SYSTEM) { extractionInput = input; return { value: analysis('PROVIDE_INFO', ''), detail: {} }; }
-    finalInput = input;
-    return { value: { reply: 'Đơn đang thiếu cân nặng hợp lệ.' }, detail: {} };
+  let calls = 0;
+  const call: ModelCall = async (_system, input) => {
+    calls++;
+    extractionInput = input;
+    return { value: analysis('PROVIDE_INFO', ''), detail: {} };
   };
   const response = await processExpressBasic(session, 'Tôi còn thiếu thông tin gì?', call);
-  assert.equal(extractionInput.currentValidation.status, 'NEED_CLARIFICATION');
-  assert.ok(finalInput.missingFields.includes('items[cargo-1].weight'));
-  assert.equal(finalInput.currentQuote, null, 'an invalid pending edit must suppress the stale quote');
-  assert.equal(response.reply, 'Đơn đang thiếu cân nặng hợp lệ.');
+  assert.equal(calls, 1);
+  assert.equal(extractionInput.currentValidation.status, 'VALID', 'collection validates its four required fields separately from pricing-only issues');
+  assert.equal('currentQuote' in extractionInput, false);
+  assert.equal(response.validation?.status, 'VALID');
+  assert.equal(response.deliveryTransition?.type, 'SUMMARY');
+  assert.equal(response.quote, undefined);
+  assert.equal(response.quoteVersion, undefined);
+  assert.equal(session.quoteHistory.at(-1)?.quoteVersion, existingQuote?.quoteVersion);
+  assert.ok(!response.aiTrace?.steps.some((step) => step.node === 'pricing_calculation'));
   clearExpressBasicSessionsForTests();
 });
-
 test('Form patch saves complete draft but waits for chat confirmation before pricing', async () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('quote-form-patch');
@@ -348,57 +351,48 @@ test('one item with dimensions and no weight is priced by the legacy volumetric 
   }
 });
 
-test('an unconfirmed draft asks for shipping confirmation instead of reusing an old quote', async () => {
+test('active collection summarizes a complete draft without reusing an old quote', async () => {
   clearExpressBasicSessionsForTests();
   const session = readySession('quote-price-inquiry');
-  maybeGenerateQuote(session, { source: 'CHAT' });
-  const draftBefore = structuredClone(session.draft);
-  const versionBefore = session.draftVersion;
-  const quotesBefore = structuredClone(session.quoteHistory);
-  const deliveryBefore = structuredClone(session.quoteDelivery);
+  const existingQuote = maybeGenerateQuote(session, { source: 'CHAT' }).quote;
+  const quoteHistoryBefore = structuredClone(session.quoteHistory);
   let calls = 0;
-  const call: ModelCall = async (system) => {
+  const call: ModelCall = async () => {
     calls++;
-    return { value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? analysis('INQUIRY', '') : { reply: 'Không kỳ vọng Gemini 2.' }, detail: {} };
+    return { value: analysis('INQUIRY', ''), detail: {} };
   };
   const response = await processExpressBasic(session, 'Báo giá hiện tại bao nhiêu?', call);
-  assert.equal(response.intent, null);
-  assert.match(response.reply, /1\. Xác nhận/u);
-  assert.equal(response.deliveryTransition?.type, 'SHIPPING_CONFIRMATION');
+  assert.equal(response.intent, 'PROVIDE_INFO');
+  assert.match(response.reply, /Địa chỉ lấy hàng/u);
+  assert.equal(response.deliveryTransition?.type, 'SUMMARY');
   assert.equal(response.aiTrace?.replySource, 'RULE_BASE');
   assert.equal(calls, 1);
   assert.equal(response.quoteVersion, undefined);
-  assert.equal(session.draftVersion, versionBefore);
-  assert.deepEqual(session.draft, draftBefore);
-  assert.deepEqual(session.quoteHistory, quotesBefore);
-  assert.deepEqual(session.quoteDelivery, deliveryBefore);
+  assert.equal(response.quote, undefined);
+  assert.equal(session.quoteHistory.at(-1)?.quoteVersion, existingQuote?.quoteVersion);
+  assert.deepEqual(session.quoteHistory, quoteHistoryBefore);
+  assert.ok(!response.aiTrace?.steps.some((step) => step.node === 'pricing_calculation'));
   clearExpressBasicSessionsForTests();
 });
-
-test('route A ignores contact-only input and requests confirmation without changing quote data', async () => {
+test('active collection ignores contact-only fields and returns the current shipping summary', async () => {
   clearExpressBasicSessionsForTests();
   const session = readySession('quote-non-pricing-fields');
-  const initial = maybeGenerateQuote(session, { source: 'CHAT' }).quote!;
+  const existingQuote = maybeGenerateQuote(session, { source: 'CHAT' }).quote!;
   updateDraft(session, { notes: 'Xin gọi trước khi đến.' }, 'FORM');
-  const quoteAfterNote = getValidCurrentQuote(session);
-  assert.equal(quoteAfterNote?.quoteVersion, initial.quoteVersion);
-  const reused = maybeGenerateQuote(session, { source: 'CHAT' });
-  assert.equal(reused.created, false);
-  assert.equal(reused.quote?.quoteVersion, initial.quoteVersion);
-  const draft = structuredClone(session.draft);
-  const call: ModelCall = async (system) => ({ value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM
-    ? analysis('PROVIDE_INFO', '', { pickup: null, destination: null, items: null, deliveryTime: null, senderName: 'Nguyễn An', senderPhone: null, receiverName: null, receiverPhone: null, notes: null })
-    : { reply: 'Không kỳ vọng Gemini 2.' }, detail: {} });
-  const response = await processExpressBasic(session, 'Người gửi là Nguyễn An', call);
-  assert.equal(response.draftVersion, session.draftVersion);
-  assert.equal(session.draft.notes, draft.notes);
+  const draftBefore = structuredClone(session.draft);
+  const response = await processExpressBasic(session, 'Người gửi là Nguyễn An', async () => ({
+    value: analysis('PROVIDE_INFO', '', { pickup: null, destination: null, items: null, deliveryTime: null, senderName: 'Nguyễn An', senderPhone: null, receiverName: null, receiverPhone: null, notes: null }),
+    detail: {},
+  }));
+  assert.deepEqual(session.draft, draftBefore);
   assert.equal(session.draft.senderName, null);
   assert.equal(session.quoteHistory.length, 1);
+  assert.equal(session.quoteHistory[0].quoteVersion, existingQuote.quoteVersion);
   assert.equal(response.quoteVersion, undefined);
-  assert.equal(response.deliveryTransition?.type, 'SHIPPING_CONFIRMATION');
+  assert.equal(response.quote, undefined);
+  assert.equal(response.deliveryTransition?.type, 'SUMMARY');
   clearExpressBasicSessionsForTests();
 });
-
 test('Gemini 2 receives quote history only when backend needs a customer-facing clarification', async () => {
   clearExpressBasicSessionsForTests();
   const session = readySession('quote-context-limit');
@@ -418,27 +412,26 @@ test('Gemini 2 receives quote history only when backend needs a customer-facing 
   clearExpressBasicSessionsForTests();
 });
 
-test('expired quote is not reused and unconfirmed shipping still requests confirmation', async () => {
+test('active collection summarizes an expired quote draft without generating or reusing a quote', async () => {
   clearExpressBasicSessionsForTests();
   const session = readySession('quote-inquiry-expired');
   const quote = maybeGenerateQuote(session, { source: 'CHAT' }).quote!;
   quote.expiresAt = Date.now() - 1;
   const quoteCountBefore = session.quoteHistory.length;
   let calls = 0;
-  const call: ModelCall = async (system) => {
+  const response = await processExpressBasic(session, 'Giá hiện tại bao nhiêu?', async () => {
     calls++;
-    return { value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? analysis('INQUIRY', '') : { reply: 'Không kỳ vọng Gemini 2.' }, detail: {} };
-  };
-  const response = await processExpressBasic(session, 'Giá hiện tại bao nhiêu?', call);
-  assert.match(response.reply, /1\. Xác nhận/u);
-  assert.equal(response.deliveryTransition?.type, 'SHIPPING_CONFIRMATION');
+    return { value: analysis('INQUIRY', ''), detail: {} };
+  });
+  assert.match(response.reply, /Địa chỉ giao hàng/u);
+  assert.equal(response.deliveryTransition?.type, 'SUMMARY');
   assert.equal(response.quoteVersion, undefined);
+  assert.equal(response.quote, undefined);
   assert.equal(calls, 1);
   assert.equal(session.quoteHistory.length, quoteCountBefore);
   assert.ok(!response.aiTrace?.steps.some((step) => step.node === 'pricing_calculation'));
   clearExpressBasicSessionsForTests();
 });
-
 test('unpriced route is recorded without inventing price and active route changes invalidate current quote', () => {
   clearExpressBasicSessionsForTests();
   const session = readySession('quote-route-state');
@@ -464,12 +457,13 @@ test('unpriced route is recorded without inventing price and active route change
   }
 });
 
-test('complete shipping draft asks for confirmation and does not quote in the same turn', async () => {
+test('complete shipping collection sends one summary and waits for outbound acknowledgment', async () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('quote-no-gemini-phase2');
   const fields = fullDraft([{ weight: 1, weightUnit: 'kg' }]);
-  const call: ModelCall = async (system) => {
-    if (system === GEMINI_TIME_VALIDATOR_SYSTEM) return { value: { valid: true, reply: 'Thời gian hợp lệ.' }, detail: {} };
+  let calls = 0;
+  const call: ModelCall = async () => {
+    calls++;
     return { value: analysis('PROVIDE_INFO', '', { pickup: fields.pickup, destination: fields.destination, deliveryTime: fields.deliveryTime, items: fields.items.map((cargo, index) => ({ operationId: `add-${index}`, operation: 'ADD', id: null, name: cargo.name, quantity: 1, weight: cargo.weight, weightUnit: cargo.weightUnit, dimensions: cargo.dimensions })), senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null }), detail: {} };
   };
   const response = await processExpressBasic(session, 'Gửi 1kg hồ sơ từ Hà Nội đến Hải Phòng chiều mai', call);
@@ -477,11 +471,15 @@ test('complete shipping draft asks for confirmation and does not quote in the sa
   assert.equal(response.quoteVersion, undefined);
   assert.equal(response.quote, undefined);
   assert.equal(session.quoteHistory.length, 0);
-  assert.equal(response.deliveryTransition?.type, 'SHIPPING_CONFIRMATION');
-  assert.match(response.reply, /1\. Xác nhận/u);
+  assert.equal(response.deliveryTransition?.type, 'SUMMARY');
+  assert.match(response.reply, /Địa chỉ lấy hàng/u);
+  assert.equal(session.status, 'ACTIVE', 'the session closes only after the summary is delivered');
+  assert.equal(calls, 1);
+  acknowledgeFlowDelivery(session, response.deliveryTransition);
+  assert.equal(session.status, 'CLOSED');
+  assert.equal(session.flow?.stage, 'COMPLETED');
   clearExpressBasicSessionsForTests();
 });
-
 test('resetting a session resets its quote history', () => {
   clearExpressBasicSessionsForTests();
   const session = readySession('quote-reset');

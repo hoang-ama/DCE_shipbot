@@ -159,7 +159,7 @@ test('province fallback null, invalid output, and timeout keep address and do no
   }
 });
 
-test('Express Basic service treats province Gemini errors as non-fatal and passes current message in bounded history', async () => {
+test('active collection preserves plain-text addresses and does not invoke province extraction', async () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('province-service-test');
   session.draft = {
@@ -174,34 +174,29 @@ test('Express Basic service treats province Gemini errors as non-fatal and passe
       },
     },
   };
-  session.validatedDeliveryTime = 'Chiều mai';
   session.history = Array.from({ length: 10 }, (_, index) => ({ role: index % 2 ? 'model' as const : 'user' as const, content: `old-${index}` }));
   let calls = 0;
-  let provinceInput: any;
-  const analysis: ExpressBasicAnalysis = {
-    fields: { pickup: 'Đà Nẵng, Ngô Quyền, Hải Phòng', destination: null, items: null, deliveryTime: null, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null },
-    unresolvedFields: [], requestQuote: false, stopRequested: false,
-    spamAssessment: { isSpam: false, reason: 'normal' }, reply: 'Em đã ghi nhận.',
-  };
+  let extractionInput: any;
+  const incomingPickup = 'Đà Nẵng, Ngô Quyền, Hải Phòng';
   const model: ModelCall = async (system, input) => {
     calls++;
-    if (system === EXPRESS_BASIC_SYSTEM) return { value: analysis, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
-    if (system === PROVINCE_EXTRACTION_SYSTEM) {
-      provinceInput = input;
-      throw new ChainError('GEMINI_TIMEOUT', { reason: 'test timeout' });
+    if (system === EXPRESS_BASIC_SYSTEM) {
+      extractionInput = input;
+      return { value: {
+        fields: { pickup: incomingPickup, destination: null, items: null, deliveryTime: null, notes: null },
+        unresolvedFields: [], spamAssessment: { isSpam: false, reason: 'normal' },
+      }, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
     }
-    assert.equal(system, EXPRESS_BASIC_FINAL_SYSTEM);
-    return { value: { reply: 'Vui lòng bổ sung tỉnh/thành phố của điểm lấy hàng.' }, detail: { metadata: { promptTokenCount: 3, totalTokenCount: 3 } } };
+    assert.fail(`Unexpected additional Gemini call: ${system}`);
   };
 
   const result = await processExpressBasic(session, 'Địa chỉ lấy hàng ở Đà Nẵng, Ngô Quyền, Hải Phòng', model, { channel: 'WEB_TEST' });
-  assert.equal(calls, 3);
-  assert.deepEqual(Object.keys(provinceInput).sort(), ['address', 'history']);
-  assert.equal(provinceInput.history.length, 7);
-  assert.equal(provinceInput.history.at(-1).content, 'Địa chỉ lấy hàng ở Đà Nẵng, Ngô Quyền, Hải Phòng');
-  assert.equal(result.draft.pickup, analysis.fields.pickup);
-  assert.equal(result.draft.addressResolution?.pickup?.city, null);
-  assert.equal(result.geminiFailureCode, undefined);
-  assert.equal(result.aiTrace?.totalTokenCount, 5);
-  assert.ok(result.aiTrace?.steps.some((step) => step.node === 'province_extraction' && step.reason === 'PROVINCE_EXTRACTION_FAILED'));
+  assert.equal(calls, 1);
+  assert.equal(extractionInput.history.length, 7);
+  assert.equal(result.draft.pickup, incomingPickup);
+  assert.equal(result.draft.destination, '293 phố Vọng, Hà Nội');
+  assert.equal(result.validation?.status, 'VALID');
+  assert.equal(result.deliveryTransition?.type, 'SUMMARY');
+  assert.ok(!result.aiTrace?.steps.some((step) => step.node === 'province_extraction'));
+  clearExpressBasicSessionsForTests();
 });
