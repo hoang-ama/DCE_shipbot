@@ -22,7 +22,7 @@ const analysis = (fields: Partial<ExpressShippingAnalysis['fields']> = {}): Expr
 const newItem = (name = 'Quần áo') => ({
   operationId: `add-${name.toLowerCase().replace(/\s+/gu, '-')}`,
   operation: 'ADD' as const, id: null, name, quantity: 1,
-  weight: 1, weightUnit: 'kg', dimensions: null,
+  weight: 1, weightUnit: 'kg' as const, dimensions: null,
 });
 
 const model = (first: ExpressShippingAnalysis, secondReply = 'Em vui lòng cho em xin thêm thông tin ạ.', calls: string[] = []): ModelCall => async (system, input) => {
@@ -128,12 +128,13 @@ test('collection validator requires the four core values but not pricing-only ca
 });
 
 test('Express Basic item validation accepts generic names with either valid measurement and checks every item', () => {
+  const items: import('../src/modules/forms/express/types').ExpressFormItem[] = [
+    { id: 'clothes', name: 'Quần áo', quantity: 1, weight: 2, weightUnit: 'kg', dimensions: null },
+    { id: 'goods', name: 'Hàng hóa', quantity: 1, weight: null, weightUnit: 'kg', dimensions: { length: 20, width: 10, height: 5 } },
+  ];
   const draft = {
     pickup: '10.000000, 105.000000', destination: '21.000000, 105.000000', deliveryTime: 'sáng mai',
-    items: [
-      { id: 'clothes', name: 'Quần áo', quantity: 1, weight: 2, weightUnit: 'kg', dimensions: null },
-      { id: 'goods', name: 'Hàng hóa', quantity: 1, weight: null, weightUnit: null, dimensions: { length: 20, width: 10, height: 5 } },
-    ],
+    items,
   };
   assert.equal(validateShippingCollectionDraft(draft as never).status, 'VALID');
   assert.equal(validateExpressBasicItems(draft.items).length, 0);
