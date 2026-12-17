@@ -44,6 +44,30 @@ const normalizedName = (value: string) => value.trim().toLocaleLowerCase('vi-VN'
 
 export function createEmptyDraft(): ExpressBasicDraft { return emptyDraft(); }
 
+/** Express Basic requires a useful name and either normalized weight or complete dimensions. */
+export function validateExpressBasicItems(items: ExpressFormItem[]): FormValidationIssue[] {
+  const issues: FormValidationIssue[] = [];
+  for (const [index, item] of items.entries()) {
+    const field = `items[${item.id || index}]`;
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    if (!name) {
+      issues.push({ field: `${field}.name`, code: 'CARGO_NAME_REQUIRED', message: `Bổ sung tên của mặt hàng thứ ${index + 1}.` });
+    } else if (name.length > 200) {
+      issues.push({ field: `${field}.name`, code: 'VALUE_TOO_LONG', message: `Tên mặt hàng thứ ${index + 1} không được dài quá 200 ký tự.` });
+    }
+
+    if (normalizeFormWeight(item.weight, item.weightUnit) === null && !validDimensions(item.dimensions)) {
+      const description = name ? `mặt hàng “${name}”` : `mặt hàng thứ ${index + 1}`;
+      issues.push({
+        field: `${field}.weight`,
+        code: 'CARGO_DETAILS_REQUIRED',
+        message: `Bổ sung cân nặng hợp lệ hoặc kích thước dài, rộng, cao đầy đủ của ${description}.`,
+      });
+    }
+  }
+  return issues;
+}
+
 export function validateExpressDraft(draft: ExpressFormInput, options: { validatedDeliveryTime?: string } = {}): FormValidationResult {
   // Older in-memory/session payloads predate package quantity. Migrate only
   // absent properties; explicit null remains unresolved and must be validated.
@@ -55,15 +79,22 @@ export function validateExpressDraft(draft: ExpressFormInput, options: { validat
     }),
   ) as ExpressFormInput['addressResolution'];
   const base = validateExpressForm(draft, trustedAddressResolution, { cargoPolicy: 'EXPRESS_BASIC' });
-  const addressIssues = (['pickup', 'destination'] as const)
-    .map((field) => draft.addressResolution?.[field])
-    .filter((state, index): state is ExpressAddressResolutionState => {
-      const field = index === 0 ? 'pickup' : 'destination';
-      return Boolean(state && state.rawAddress.trim() === draft[field].trim() && state.status !== 'RESOLVED' && state.issue);
-    })
-    .map((state) => state.issue!);
+  const itemIssues = validateExpressBasicItems(draft.items);
+  const addressIssues = (['pickup', 'destination'] as const).flatMap((field) => {
+    const address = draft[field].trim();
+    const isText = Boolean(address) && !/https?:\/\//iu.test(address) && !/^(?:loc:)?\s*-?\d{1,2}\.\d{3,8}\s*,\s*-?\d{1,3}\.\d{3,8}\s*$/iu.test(address);
+    const state = draft.addressResolution?.[field];
+    if (isText && (!state || state.rawAddress.trim() !== address)) return [{ field, code: 'ADDRESS_VALIDATION_REQUIRED', message: 'Địa chỉ đang chờ kiểm tra độ chi tiết.' }];
+    if (!state || state.rawAddress.trim() !== address) return [];
+    if (state.status !== 'RESOLVED' && state.issue) return [state.issue];
+    if (state.status === 'RESOLVED' && isText && !state.detailValidation) return [{ field, code: 'ADDRESS_VALIDATION_REQUIRED', message: 'Địa chỉ đang chờ kiểm tra độ chi tiết.' }];
+    if (state.detailValidation?.status === 'NEEDS_CLARIFICATION') return [{ field, code: 'ADDRESS_DETAIL_REQUIRED', message: state.detailValidation.requirement }];
+    if (state.detailValidation?.status === 'ERROR') return [{ field, code: 'ADDRESS_VALIDATION_ERROR', message: 'Chưa thể hoàn tất kiểm tra địa chỉ do lỗi kỹ thuật.' }];
+    return [];
+  });
   const rejected = [
     ...base.rejected.filter((issue) => !(issue.field === 'deliveryTime' && options.validatedDeliveryTime === draft.deliveryTime)),
+    ...itemIssues,
     ...addressIssues,
   ];
   const seen = new Set<string>();

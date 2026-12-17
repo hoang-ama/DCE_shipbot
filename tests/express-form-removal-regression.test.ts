@@ -14,11 +14,15 @@ const completePatch = (id = 'form-fruit') => ({
   removedItemIds: [],
   items: [{ id, name: 'Hoa quả', quantity: 1, weight: 7, weightUnit: 'kg', dimensions: null }],
 });
+const validatedAddresses = (patch: ReturnType<typeof completePatch>) => ({
+  pickup: { rawAddress: patch.pickup, normalizedAddress: patch.pickup, city: 'Hà Nội', status: 'RESOLVED' as const, source: 'TEST', detailValidation: { status: 'VALID' as const, requirement: '', address: patch.pickup } },
+  destination: { rawAddress: patch.destination, normalizedAddress: patch.destination, city: 'Hải Phòng', status: 'RESOLVED' as const, source: 'TEST', detailValidation: { status: 'VALID' as const, requirement: '', address: patch.destination } },
+});
 
 test('first Form save with empty removedItemIds validates and can create quote', () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('form-first-save-empty-removals');
-  const result = updateDraft(session, completePatch(), 'FORM');
+  const result = updateDraft(session, completePatch(), 'FORM', validatedAddresses(completePatch()));
   clearResolvedPendingUpdateIssues(session, result.acceptedFields);
   rememberPendingUpdateIssues(session, result.rejectedFields);
   assert.equal(session.draft.items.length, 1);
@@ -47,7 +51,7 @@ test('empty removal on empty draft is a no-op and does not increment draft versi
 test('Form cannot remove the last item unless a valid replacement is accepted in the same patch', () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('form-remove-last');
-  const first = updateDraft(session, completePatch('existing-fruit'), 'FORM');
+  const first = updateDraft(session, completePatch('existing-fruit'), 'FORM', validatedAddresses(completePatch('existing-fruit')));
   assert.equal(first.rejectedFields.length, 0);
   const rejected = updateDraft(session, { removedItemIds: ['existing-fruit'] }, 'FORM');
   assert.ok(rejected.rejectedFields.some((issue) => issue.code === 'LAST_ITEM_REQUIRED'));
@@ -96,7 +100,7 @@ test('successful Form removal clears only the removed item pending issues and re
 test('valid item with weight does not require dimensions', () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('form-weight-no-dimensions');
-  const result = updateDraft(session, completePatch(), 'FORM');
+  const result = updateDraft(session, completePatch(), 'FORM', validatedAddresses(completePatch()));
   assert.equal(result.rejectedFields.length, 0);
   assert.equal(session.draft.items[0].dimensions, null);
   assert.equal(getCurrentValidation(session).status, 'VALID');

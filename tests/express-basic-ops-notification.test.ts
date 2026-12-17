@@ -11,6 +11,7 @@ import { acknowledgeFlowDelivery } from '../src/chatbot/express-basic/flow';
 import { GEMINI_TIME_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/time-validator';
 import type { ExpressBasicAnalysis } from '../src/chatbot/express-basic/types';
 import type { ModelCall } from '../src/chatbot/services/gemini-client';
+import { ADDRESS_DETAIL_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
 import { pricingState } from '../src/modules/pricing/state';
 
 function makeSession(mode: 'NORMAL' | 'TEST' = 'NORMAL', channel: 'ZALO' | 'WEB_TEST' = 'ZALO'): ExpressBasicSession {
@@ -308,8 +309,8 @@ test('Express Basic collection sends a fixed summary without notifying Ops or pr
       receiverPhone: null,
       notes: null,
     };
-    const modelCall: ModelCall = async () => ({
-      value: { fields, unresolvedFields: [], spamAssessment: { isSpam: false, reason: 'shipping details provided' } },
+    const modelCall: ModelCall = async (system) => ({
+      value: system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: true, detailRequirement: '' } : { fields, unresolvedFields: [], spamAssessment: { isSpam: false, reason: 'shipping details provided' } },
       detail: {},
     });
     const sent: string[] = [];

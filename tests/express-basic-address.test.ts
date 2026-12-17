@@ -24,37 +24,39 @@ const sessionFor = (draft: ExpressBasicDraft): ExpressBasicSession => ({
 test('preserves Giao Thủy, Nam Định exactly and resolves only its province without Gemini', async () => {
   let calls = 0;
   const raw = 'Giao Thủy, Nam Định';
-  const result = await resolveExpressBasicAddress(fullDraft(), 'pickup', raw, 'CHAT', async () => {
+  const result = await resolveExpressBasicAddress(fullDraft(), 'pickup', raw, 'CHAT', async (_system, input) => {
     calls++;
-    throw new Error('address normalization must not call Gemini');
+    assert.deepEqual(input, { address: raw });
+    return { value: { detailSufficient: true, detailRequirement: '' }, detail: {} };
   });
   assert.equal(result.valueToSave, raw);
   assert.equal(result.state.rawAddress, raw);
   assert.equal(result.state.normalizedAddress, raw);
   assert.equal(result.state.city, 'Nam Định');
   assert.equal(result.state.status, 'RESOLVED');
-  assert.equal(result.geminiCalls, 0);
-  assert.equal(calls, 0);
+  assert.equal(result.geminiCalls, 1);
+  assert.equal(calls, 1);
+  assert.equal(result.state.detailValidation?.status, 'VALID');
 });
 
 test('preserves 293 phố Vọng, Hà Nội; ward and district details are not required', async () => {
   const raw = '293 phố Vọng, Hà Nội';
-  const result = await resolveExpressBasicAddress(fullDraft(), 'pickup', raw, 'CHAT');
+  const result = await resolveExpressBasicAddress(fullDraft(), 'pickup', raw, 'CHAT', async () => ({ value: { detailSufficient: true, detailRequirement: '' }, detail: {} }));
   assert.equal(result.valueToSave, raw);
   assert.equal(result.state.city, 'Hà Nội');
   assert.equal(result.state.status, 'RESOLVED');
-  assert.equal(result.geminiCalls, 0);
+  assert.equal(result.geminiCalls, 1);
 });
 
 test('ordinary text address 293 phố Vọng, HN is preserved without Maps display formatting', async () => {
   const raw = '293 phố Vọng, HN';
-  const result = await resolveExpressBasicAddress(fullDraft(), 'pickup', raw, 'CHAT');
+  const result = await resolveExpressBasicAddress(fullDraft(), 'pickup', raw, 'CHAT', async () => ({ value: { detailSufficient: true, detailRequirement: '' }, detail: {} }));
   assert.equal(result.valueToSave, raw);
   assert.equal(result.state.rawAddress, raw);
   assert.equal(result.state.normalizedAddress, raw);
   assert.equal(result.state.city, 'Hà Nội');
   assert.equal(result.state.status, 'RESOLVED');
-  assert.equal(result.geminiCalls, 0);
+  assert.equal(result.geminiCalls, 1);
 });
 
 test('stores address when province is unknown and asks only for province/city', async () => {
@@ -280,9 +282,9 @@ test('changing an address replaces its old city; no stale city is reused', async
 
 test('adding a city keeps the collected street address and makes the draft priceable', async () => {
   const draft = fullDraft();
-  const unknown = await resolveExpressBasicAddress(draft, 'pickup', '293 phố Vọng', 'CHAT');
+  const unknown = await resolveExpressBasicAddress(draft, 'pickup', '293 phố Vọng', 'CHAT', async () => ({ value: { city: null, detailSufficient: false, detailRequirement: 'Bổ sung địa điểm cụ thể.' }, detail: {} }));
   const savedUnknown = updateDraft(sessionFor(draft), { pickup: unknown.valueToSave }, 'CHAT', { pickup: unknown.state });
-  const cityAdded = await resolveExpressBasicAddress(savedUnknown.draft, 'pickup', '293 phố Vọng, Hà Nội', 'CHAT');
+  const cityAdded = await resolveExpressBasicAddress(savedUnknown.draft, 'pickup', '293 phố Vọng, Hà Nội', 'CHAT', async () => ({ value: { detailSufficient: true, detailRequirement: '' }, detail: {} }));
   const session = sessionFor(savedUnknown.draft);
   const updated = updateDraft(session, { pickup: cityAdded.valueToSave }, 'CHAT', { pickup: cityAdded.state });
   assert.equal(updated.draft.pickup, '293 phố Vọng, Hà Nội');
@@ -294,7 +296,7 @@ test('a city-only clarification preserves the already-collected street address',
   const draft = fullDraft();
   draft.pickup = '293 phố Vọng';
   draft.destination = 'Hải Phòng';
-  const resolution = await resolveExpressBasicAddress(draft, 'pickup', 'Hà Nội', 'CHAT');
+  const resolution = await resolveExpressBasicAddress(draft, 'pickup', 'Hà Nội', 'CHAT', async () => ({ value: { detailSufficient: true, detailRequirement: '' }, detail: {} }));
   assert.equal(resolution.valueToSave, '293 phố Vọng');
   assert.equal(resolution.state.rawAddress, '293 phố Vọng');
   assert.equal(resolution.state.city, 'Hà Nội');

@@ -12,6 +12,9 @@ coverage/
 .zalo_test_send_unlocks.json
 REF. DOC/
 
+# Generated project archives may contain bulky local artifacts
+*.zip
+
 *.sql
 !src/database/migrations/*.sql
 

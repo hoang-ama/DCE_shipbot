@@ -5,7 +5,7 @@ import { resolveProvinceFromAddress } from '../src/shared/data/vnAdministrative'
 import { processExpressBasic } from '../src/chatbot/express-basic/service';
 import { EXPRESS_BASIC_FINAL_SYSTEM, EXPRESS_BASIC_SYSTEM } from '../src/chatbot/express-basic/prompt';
 import { GEMINI_TIME_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/time-validator';
-import { PROVINCE_EXTRACTION_SYSTEM } from '../src/chatbot/express-basic/info/province-extractor';
+import { ADDRESS_COMBINED_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
 import { clearExpressBasicSessionsForTests, getOrCreateSession } from '../src/chatbot/express-basic/session';
 import type { ExpressBasicAnalysis } from '../src/chatbot/express-basic/types';
 import type { ModelCall } from '../src/chatbot/services/gemini-client';
@@ -59,14 +59,18 @@ test('active Express Basic collection preserves addresses and summarizes without
     spamAssessment: { isSpam: false, reason: 'normal delivery request' }, reply: '',
   };
   const calls: string[] = [];
-  const model: ModelCall = async (system) => {
+  const model: ModelCall = async (system, input) => {
     calls.push(system);
+    if (system === ADDRESS_COMBINED_VALIDATOR_SYSTEM) {
+      const address = (input as { address: string }).address;
+      return { value: { city: address.includes('Ngô Quyền') ? 'Hải Phòng' : 'Hà Nội', detailSufficient: true, detailRequirement: '' }, detail: {} };
+    }
     assert.equal(system, EXPRESS_BASIC_SYSTEM);
     return { value: shipping, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
   };
 
   const result = await processExpressBasic(session, customerMessage, model, { channel: 'WEB_TEST' });
-  assert.deepEqual(calls, [EXPRESS_BASIC_SYSTEM]);
+  assert.deepEqual(calls, [EXPRESS_BASIC_SYSTEM, ADDRESS_COMBINED_VALIDATOR_SYSTEM, ADDRESS_COMBINED_VALIDATOR_SYSTEM]);
   assert.equal(result.draft.pickup, pickup);
   assert.equal(result.draft.destination, destination);
   assert.equal(result.validation?.status, 'VALID');

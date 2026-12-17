@@ -6,6 +6,8 @@ import { processExpressBasic, validateShippingCollectionDraft } from '../src/cha
 import { clearExpressBasicSessionsForTests, getOrCreateSession } from '../src/chatbot/express-basic/session';
 import { acknowledgeFlowDelivery } from '../src/chatbot/express-basic/flow';
 import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM } from '../src/chatbot/express-basic/prompt';
+import { ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_COMBINED_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
+import { validateExpressBasicItems } from '../src/chatbot/express-basic/draft';
 import type { ExpressShippingAnalysis } from '../src/chatbot/express-basic/types';
 
 const analysis = (fields: Partial<ExpressShippingAnalysis['fields']> = {}): ExpressShippingAnalysis => ({
@@ -20,12 +22,16 @@ const analysis = (fields: Partial<ExpressShippingAnalysis['fields']> = {}): Expr
 const newItem = (name = 'Quần áo') => ({
   operationId: `add-${name.toLowerCase().replace(/\s+/gu, '-')}`,
   operation: 'ADD' as const, id: null, name, quantity: 1,
-  weight: null, weightUnit: null, dimensions: null,
+  weight: 1, weightUnit: 'kg', dimensions: null,
 });
 
-const model = (first: ExpressShippingAnalysis, secondReply = 'Em vui lòng cho em xin thêm thông tin ạ.', calls: string[] = []): ModelCall => async (system) => {
+const model = (first: ExpressShippingAnalysis, secondReply = 'Em vui lòng cho em xin thêm thông tin ạ.', calls: string[] = []): ModelCall => async (system, input) => {
   calls.push(system);
-  const value = system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? first : { reply: secondReply };
+  const address = (input as { address?: string } | undefined)?.address || '';
+  const value = system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? first
+    : system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: !['Hà Nội', 'Đà Nẵng'].includes(address), detailRequirement: ['Hà Nội', 'Đà Nẵng'].includes(address) ? 'Bổ sung số nhà hoặc tên địa điểm cụ thể.' : '' }
+      : system === ADDRESS_COMBINED_VALIDATOR_SYSTEM ? { city: null, detailSufficient: false, detailRequirement: 'Bổ sung địa điểm cụ thể.' }
+        : { reply: secondReply };
   return { value, detail: { rawOutput: JSON.stringify(value), metadata: {} } };
 };
 
@@ -38,7 +44,7 @@ test('collection completes with four fields, uses one Gemini call, and summary i
     items: [{ ...newItem('Quần áo'), quantity: 2 }], deliveryTime: 'sáng mai',
   }), '', calls));
 
-  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM]);
+  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM]);
   assert.equal(result.deliveryTransition?.type, 'SUMMARY');
   assert.equal(result.stage, 'SUMMARY_PENDING');
   assert.equal(session.flow?.stage, 'SUMMARY_PENDING');
@@ -68,7 +74,7 @@ test('missing collection data calls only Gemini 1 and Gemini 2 and keeps session
     pickup: 'Hà Nội', destination: 'Đà Nẵng',
   }), 'Anh/chị cho em xin thông tin hàng hóa và thời gian giao nhận ạ.', calls));
 
-  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM]);
+  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM]);
   assert.equal(result.deliveryTransition, undefined);
   assert.equal(result.stage, 'COLLECTING_SHIPPING');
   assert.equal(session.flow?.stage, 'COLLECTING_SHIPPING');
@@ -78,14 +84,14 @@ test('missing collection data calls only Gemini 1 and Gemini 2 and keeps session
   clearExpressBasicSessionsForTests();
 });
 
-test('information accumulates across turns and weight/dimensions are optional', async () => {
+test('information accumulates across turns and items need valid weight or full dimensions', async () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('collection-multi-turn');
   const calls1: string[] = [];
   await processExpressBasic(session, 'Lấy ở Hà Nội.', model(analysis({ pickup: 'Số 1 Đại Cồ Việt, Hà Nội' }), undefined, calls1));
   const calls2: string[] = [];
   const result = await processExpressBasic(session, 'Giao Đà Nẵng, gửi hồ sơ vào sáng mai.', model(analysis({
-    destination: '20 Bạch Đằng, Đà Nẵng', items: [newItem('Hồ sơ')], deliveryTime: 'sáng mai',
+    destination: '20 Bạch Đằng, Đà Nẵng', items: [{ ...newItem('Hồ sơ'), weight: null, weightUnit: null }], deliveryTime: 'sáng mai',
   }), '', calls2));
 
   assert.equal(session.draft.pickup, 'Số 1 Đại Cồ Việt, Hà Nội');
@@ -93,9 +99,15 @@ test('information accumulates across turns and weight/dimensions are optional', 
   assert.equal(session.draft.items.length, 1);
   assert.equal(session.draft.items[0].weight, null);
   assert.equal(session.draft.items[0].dimensions, null);
-  assert.equal(result.deliveryTransition?.type, 'SUMMARY');
-  assert.equal(calls1.length, 2);
-  assert.equal(calls2.length, 1);
+  assert.equal(result.deliveryTransition, undefined);
+  assert.equal(result.validation?.status, 'NEED_CLARIFICATION');
+  assert.ok(result.validation?.rejected.some((issue) => issue.code === 'CARGO_DETAILS_REQUIRED'));
+  assert.equal(calls1.length, 3); // Gemini 1, address detail validation, Gemini 2.
+  assert.equal(calls2.length, 3); // Gemini 1, destination detail validation, Gemini 2.
+
+  session.draft.items[0].weight = 1.5;
+  session.draft.items[0].weightUnit = 'kg';
+  assert.equal(validateShippingCollectionDraft(session.draft).status, 'VALID');
   clearExpressBasicSessionsForTests();
 });
 
@@ -106,9 +118,52 @@ test('collection validator requires the four core values but not pricing-only ca
   session.draft.pickup = 'Số 1 Đại Cồ Việt, Hà Nội';
   session.draft.destination = '20 Bạch Đằng, Đà Nẵng';
   session.draft.deliveryTime = 'sáng mai';
-  session.draft.items = [{ id: 'item-1', name: 'Hồ sơ', quantity: 1, weight: null, weightUnit: 'kg', dimensions: null }];
+  session.draft.items = [{ id: 'item-1', name: 'Quần áo', quantity: 1, weight: 2, weightUnit: 'kg', dimensions: null }];
+  session.draft.addressResolution = {
+    pickup: { rawAddress: session.draft.pickup, normalizedAddress: session.draft.pickup, city: 'Hà Nội', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'VALID', requirement: '', address: session.draft.pickup } },
+    destination: { rawAddress: session.draft.destination, normalizedAddress: session.draft.destination, city: 'Đà Nẵng', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'VALID', requirement: '', address: session.draft.destination } },
+  };
   assert.equal(validateShippingCollectionDraft(session.draft).status, 'VALID');
   clearExpressBasicSessionsForTests();
+});
+
+test('Express Basic item validation accepts generic names with either valid measurement and checks every item', () => {
+  const draft = {
+    pickup: '10.000000, 105.000000', destination: '21.000000, 105.000000', deliveryTime: 'sáng mai',
+    items: [
+      { id: 'clothes', name: 'Quần áo', quantity: 1, weight: 2, weightUnit: 'kg', dimensions: null },
+      { id: 'goods', name: 'Hàng hóa', quantity: 1, weight: null, weightUnit: null, dimensions: { length: 20, width: 10, height: 5 } },
+    ],
+  };
+  assert.equal(validateShippingCollectionDraft(draft as never).status, 'VALID');
+  assert.equal(validateExpressBasicItems(draft.items).length, 0);
+
+  draft.items[1].dimensions = null;
+  const validation = validateShippingCollectionDraft(draft as never);
+  assert.equal(validation.status, 'NEED_CLARIFICATION');
+  assert.ok(validation.rejected.some((issue) => issue.field === 'items[goods].weight' && issue.message.includes('Hàng hóa')));
+
+  draft.items[1].weight = 500;
+  draft.items[1].weightUnit = 'g';
+  assert.equal(validateShippingCollectionDraft(draft as never).status, 'VALID');
+  assert.equal(validateExpressBasicItems(draft.items).length, 0);
+});
+
+test('Express Basic validation rejects blank or overlong names and missing measurements, then clears issues when fixed', () => {
+  const draft: import('../src/modules/forms/express/types').ExpressFormInput = {
+    pickup: '10.000000, 105.000000', destination: '21.000000, 105.000000', deliveryTime: 'sáng mai', notes: '',
+    items: [{ id: 'missing-info', name: '   ', quantity: 1, weight: null, weightUnit: 'kg', dimensions: null }],
+  };
+  const invalid = validateExpressBasicItems(draft.items);
+  assert.ok(invalid.some((issue) => issue.field === 'items[missing-info].name' && issue.code === 'CARGO_NAME_REQUIRED'));
+  assert.ok(invalid.some((issue) => issue.field === 'items[missing-info].weight' && issue.code === 'CARGO_DETAILS_REQUIRED'));
+
+  draft.items[0].name = 'A'.repeat(201);
+  const tooLong = validateExpressBasicItems(draft.items);
+  assert.ok(tooLong.some((issue) => issue.code === 'VALUE_TOO_LONG'));
+  draft.items[0].name = 'Đồ đạc';
+  draft.items[0].dimensions = { length: 1, width: 1, height: 1 };
+  assert.equal(validateExpressBasicItems(draft.items).length, 0);
 });
 
 test('active collection resolves a Google Maps pickup through Vietmap before creating the fixed summary', async () => {
@@ -140,13 +195,13 @@ test('active collection resolves a Google Maps pickup through Vietmap before cre
   try {
     const session = getOrCreateSession('collection-maps-vietmap');
     session.draft.destination = '20 Bạch Đằng, Đà Nẵng';
-    session.draft.items = [{ id: 'item-1', name: 'Hồ sơ', quantity: 1, weight: null, weightUnit: 'kg', dimensions: null }];
+    session.draft.items = [{ id: 'item-1', name: 'Hồ sơ', quantity: 1, weight: 1, weightUnit: 'kg', dimensions: null }];
     session.draft.deliveryTime = 'sáng mai';
     const shortLink = 'https://maps.app.goo.gl/9m54WZwgPjLnx3BR6';
     const calls: string[] = [];
     const result = await processExpressBasic(session, 'Đây là địa chỉ lấy hàng: ' + shortLink, model(analysis({ pickup: shortLink }), '', calls));
 
-    assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM]);
+    assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM]);
     assert.equal(mapsCalls, 1);
     assert.equal(vietmapCalls, 1);
     const expectedPickup = `${shortLink} (Nhà văn hoá Tổ Dân Phố Tự Lập, Phường An Dương, Thành phố Hải Phòng)`;

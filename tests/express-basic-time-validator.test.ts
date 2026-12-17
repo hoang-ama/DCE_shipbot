@@ -16,6 +16,7 @@ import {
 import { getOrCreateSession, clearExpressBasicSessionsForTests } from '../src/chatbot/express-basic/session';
 import type { ExpressBasicAnalysis } from '../src/chatbot/express-basic/types';
 import type { ModelCall } from '../src/chatbot/services/gemini-client';
+import { ADDRESS_DETAIL_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
 
 const cases: Array<[string, boolean]> = [
   ['Ngày mai', true], ['Sáng mai', true], ['Sáng 12/12', true], ['Ngày 12/12', true],
@@ -70,6 +71,14 @@ function validDraftSession(id: string) {
     items: [{ id: 'fruit', name: 'Hoa quả', quantity: 1, weight: 5, weightUnit: 'kg', dimensions: null }],
     deliveryTime: 'Chiều mai khoảng 14h', notes: '', senderName: null, senderPhone: null, receiverName: null, receiverPhone: null,
   };
+  session.draft.addressResolution = {
+    pickup: { rawAddress: session.draft.pickup, normalizedAddress: session.draft.pickup, city: 'Hà Nội', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'VALID', requirement: '', address: session.draft.pickup } },
+    destination: { rawAddress: session.draft.destination, normalizedAddress: session.draft.destination, city: 'Hải Phòng', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'VALID', requirement: '', address: session.draft.destination } },
+  };
+  session.draft.addressResolution = {
+    pickup: { rawAddress: session.draft.pickup, normalizedAddress: session.draft.pickup, city: 'Hà Nội', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'VALID', requirement: '', address: session.draft.pickup } },
+    destination: { rawAddress: session.draft.destination, normalizedAddress: session.draft.destination, city: 'Hải Phòng', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'VALID', requirement: '', address: session.draft.destination } },
+  };
   session.validatedDeliveryTime = session.draft.deliveryTime;
   session.pendingUpdateIssues = [];
   return session;
@@ -83,7 +92,7 @@ test('active collection records a supplied delivery time without a separate time
     const calls: string[] = [];
     const response = await processExpressBasic(session, 'Sáng 12/12', async (system) => {
       calls.push(system);
-      return { value: analysisWithTime('Sáng 12/12'), detail: {} };
+      return { value: system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: true, detailRequirement: '' } : analysisWithTime('Sáng 12/12'), detail: {} };
     }, { receivedAt: Date.UTC(2026, 11, 11, 10, 9) });
     assert.equal(calls.length, 1, 'only the single shipping extraction call runs for a complete collection');
     assert.equal(calls.includes(GEMINI_TIME_VALIDATOR_SYSTEM), false);
@@ -97,9 +106,9 @@ test('active collection retains the customer time phrase without invoking a seco
   try {
     const session = validDraftSession('time-validator-rejected');
     let calls = 0;
-    const response = await processExpressBasic(session, 'Ngày 10/12', async () => {
+    const response = await processExpressBasic(session, 'Ngày 10/12', async (system) => {
       calls++;
-      return { value: analysisWithTime('Ngày 10/12'), detail: {} };
+      return { value: system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: true, detailRequirement: '' } : analysisWithTime('Ngày 10/12'), detail: {} };
     });
     assert.equal(calls, 1);
     assert.equal(session.draft.deliveryTime, 'Ngày 10/12');
@@ -134,7 +143,7 @@ test('active collection does not enter the removed time-validator failure path',
     const response = await processExpressBasic(session, 'Sáng 12/12', async (system) => {
       callSystems.push(system);
       if (system === GEMINI_TIME_VALIDATOR_SYSTEM) throw new ChainError('GEMINI_TIMEOUT', { elapsedMs: 30_000 });
-      return { value: analysisWithTime('Sáng 12/12'), detail: {} };
+      return { value: system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: true, detailRequirement: '' } : analysisWithTime('Sáng 12/12'), detail: {} };
     });
     assert.equal(callSystems.includes(GEMINI_TIME_VALIDATOR_SYSTEM), false);
     assert.equal(response.geminiFailureCode, undefined);

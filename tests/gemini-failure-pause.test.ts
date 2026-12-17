@@ -54,7 +54,7 @@ test('Production conversation locks on Gemini failure, sends once, and continues
     assert.match(sent[0], /1\. Địa chỉ lấy hàng: 293 phố Vọng, Hà Nội/u);
     assert.match(sent[0], /2\. Địa chỉ giao hàng: 15 Lạch Tray, Hải Phòng/u);
     assert.match(sent[0], /3\. Hàng hóa: 1 kiện hoa quả, 10 kg\/kiện/u);
-    assert.match(sent[0], /4\. Thời gian giao nhận: \[Cần bổ sung\]/u);
+    assert.match(sent[0], /4\. Thời gian giao nhận: Cần bổ sung/u);
     assert.equal(session.isPaused, true);
     assert.equal(session.pauseReason, 'GEMINI_FAILURE');
     assert.equal(session.history.filter((entry) => entry.role === 'user').length, 2);
@@ -102,7 +102,7 @@ test('Test Sandbox Gemini failure pause is isolated and suppresses later AI and 
     assert.match(sent[0], /1\. Địa chỉ lấy hàng: 293 phố Vọng, Hà Nội/u);
     assert.match(sent[0], /2\. Địa chỉ giao hàng: 15 Lạch Tray, Hải Phòng/u);
     assert.match(sent[0], /3\. Hàng hóa: 1 kiện hoa quả, 10 kg\/kiện/u);
-    assert.match(sent[0], /4\. Thời gian giao nhận: \[Cần bổ sung\]/u);
+    assert.match(sent[0], /4\. Thời gian giao nhận: Cần bổ sung/u);
     assert.equal(session.messages.filter((entry) => entry.role === 'user').length, 2);
     assert.equal(findTestSession(oaId, [user]), session);
   } finally {

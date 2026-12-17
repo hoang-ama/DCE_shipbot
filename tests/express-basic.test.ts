@@ -12,6 +12,8 @@ import { getCurrentValidation, maybeGenerateQuote } from '../src/chatbot/express
 import { ChainError } from '../src/chatbot/chains/trace';
 import { resolveExpressBasicAddress } from '../src/chatbot/express-basic/info/address';
 import { GEMINI_TIME_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/time-validator';
+import { ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_COMBINED_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
+import { resolveProvinceFromAddress } from '../src/shared/data/vnAdministrative';
 
 const baseAnalysis = (overrides: Partial<ExpressBasicAnalysis> = {}): ExpressBasicAnalysis => ({
   fields: { pickup: null, destination: null, items: null, deliveryTime: null, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null },
@@ -22,6 +24,8 @@ const baseAnalysis = (overrides: Partial<ExpressBasicAnalysis> = {}): ExpressBas
 const modelCall = (first: unknown, final: unknown = { reply: 'Em đã xử lý thông tin vừa cập nhật.' }, calls?: Array<{ system: string; input: any; schema: unknown; level: unknown }>): ModelCall => {
   return async (system, input, schema, level) => {
     calls?.push({ system, input: input as any, schema, level });
+    if (system === ADDRESS_DETAIL_VALIDATOR_SYSTEM) return { value: { detailSufficient: true, detailRequirement: '' }, detail: { metadata: {} } };
+    if (system === ADDRESS_COMBINED_VALIDATOR_SYSTEM) return { value: { city: resolveProvinceFromAddress((input as { address: string }).address).city, detailSufficient: true, detailRequirement: '' }, detail: { metadata: {} } };
     if (system === GEMINI_TIME_VALIDATOR_SYSTEM) {
       const value = { valid: true, reply: 'Thời gian hợp lệ.' };
       return { value, detail: { rawOutput: JSON.stringify(value), metadata: { thoughtsTokenCount: 1, promptTokenCount: 5, candidatesTokenCount: 2, totalTokenCount: 8 } } };
@@ -44,6 +48,10 @@ const fullShipping = {
   pickup: '293 phố Vọng, Phường Đồng Tâm, Quận Hai Bà Trưng, Hà Nội',
   destination: '123 đường Lạch Tray, Phường Lạch Tray, Quận Ngô Quyền, Hải Phòng',
   items: [{ name: 'Hoa quả', quantity: 1, weight: 5, weightUnit: 'kg' as const, dimensions: null }], deliveryTime: 'Chiều mai khoảng 14h', notes: '',
+};
+const seedFullShipping = (current: ExpressBasicSession) => {
+  const state = (field: 'pickup' | 'destination') => ({ rawAddress: fullShipping[field], normalizedAddress: fullShipping[field], city: resolveProvinceFromAddress(fullShipping[field]).city, status: 'RESOLVED' as const, source: 'TEST', detailValidation: { status: 'VALID' as const, requirement: '', address: fullShipping[field] } });
+  return updateDraft(current, fullShipping, 'FORM', { pickup: state('pickup'), destination: state('destination') });
 };
 
 test('partial response validation keeps valid fields and ignores malformed local fields', () => {
@@ -95,16 +103,16 @@ test('invalid quantity is ignored locally and an empty dimensions object is not 
   assert.ok(result.ignoredFields?.some((field) => field.field === 'items[partial].quantity' && field.code === 'INVALID_QUANTITY'));
 });
 
-test('Express Basic accepts generic or absent cargo names when weight is priceable', () => {
+test('Express Basic accepts generic cargo names but requires a name for every item', () => {
   clearExpressBasicSessionsForTests();
   const current = session('cargo-name-optional');
-  updateDraft(current, fullShipping, 'FORM');
+  seedFullShipping(current);
   const result = updateDraft(current, { items: [
     { operationId: 'add-generic', operation: 'ADD', id: null, name: 'bưu phẩm', quantity: 1, weight: 10, weightUnit: 'kg', dimensions: null },
     { operationId: 'add-no-name', operation: 'ADD', id: null, name: null, quantity: 1, weight: 2, weightUnit: 'kg', dimensions: null },
   ] }, 'CHAT');
-  assert.equal(result.rejectedFields.some((issue) => issue.code === 'CARGO_NAME_REQUIRED'), false);
-  assert.equal(getCurrentValidation(current).status, 'VALID');
+  assert.equal(result.validation.status, 'NEED_CLARIFICATION');
+  assert.equal(getCurrentValidation(current).status, 'NEED_CLARIFICATION');
   assert.deepEqual(current.draft.items.slice(1).map((entry) => entry.name), ['bưu phẩm', '']);
   clearExpressBasicSessionsForTests();
 });
@@ -112,7 +120,7 @@ test('Express Basic accepts generic or absent cargo names when weight is priceab
 test('CHAT can remove the final cargo group and the empty draft cannot be quoted', () => {
   clearExpressBasicSessionsForTests();
   const current = session('remove-final-cargo');
-  updateDraft(current, fullShipping, 'FORM');
+  seedFullShipping(current);
   const itemId = current.draft.items[0].id;
   const versionBefore = current.draftVersion;
   const removed = updateDraft(current, { items: [
@@ -129,7 +137,7 @@ test('CHAT can remove the final cargo group and the empty draft cannot be quoted
 test('an all-null dimensions update does not change draft version', () => {
   clearExpressBasicSessionsForTests();
   const current = session('null-dimensions-noop');
-  updateDraft(current, fullShipping, 'FORM');
+  seedFullShipping(current);
   const itemId = current.draft.items[0].id;
   const versionBefore = current.draftVersion;
   const result = updateDraft(current, { items: [
@@ -143,7 +151,7 @@ test('an all-null dimensions update does not change draft version', () => {
 test('partial draft updates preserve valid siblings and do not let optional dimensions block a weight quote', () => {
   clearExpressBasicSessionsForTests();
   const current = session('partial-draft-acceptance');
-  updateDraft(current, fullShipping, 'FORM');
+  seedFullShipping(current);
   const itemId = current.draft.items[0].id;
   const parsed = validateConversationAnalysis(baseAnalysis({ fields: {
     ...baseAnalysis().fields,
@@ -166,7 +174,7 @@ test('partial draft updates preserve valid siblings and do not let optional dime
 test('optional rejected fields do not persist as pricing blockers, while a corrected required field clears its pending issue', () => {
   clearExpressBasicSessionsForTests();
   const current = session('partial-pending-errors');
-  updateDraft(current, fullShipping, 'FORM');
+  seedFullShipping(current);
   const notesAttempt = updateDraft(current, { notes: 123 as any }, 'CHAT');
   rememberPendingUpdateIssues(current, notesAttempt.rejectedFields, current.draft);
   assert.equal(getCurrentValidation(current).status, 'VALID');
@@ -182,7 +190,7 @@ test('optional rejected fields do not persist as pricing blockers, while a corre
 test('malformed optional weight update does not block the four-field collection summary', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('partial-invalid-weight-update');
-  updateDraft(current, fullShipping, 'FORM');
+  seedFullShipping(current);
   const itemId = current.draft.items[0].id;
   const result = await processExpressBasic(current, 'Đổi cân nặng thành số liệu mới', modelCall(baseAnalysis({ fields: {
     ...baseAnalysis().fields,
@@ -322,7 +330,7 @@ test('a partial shipping update gets one final response listing backend missing 
 test('Gemini 1 ignores contact fields because contact collection belongs to route B', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('unified-contact');
-  const seeded = updateDraft(current, fullShipping, 'FORM');
+  const seeded = seedFullShipping(current);
   assert.equal(seeded.validation.status, 'VALID');
   const beforeVersion = current.draftVersion;
   const fields = { ...baseAnalysis().fields, senderName: 'Nguyễn Văn An', senderPhone: '0912 345 678' };
@@ -344,7 +352,7 @@ test('Gemini 1 ignores contact fields because contact collection belongs to rout
 test('Gemini 1 cannot update contact fields or overwrite shipping data', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('unified-contact-reject');
-  const seeded = updateDraft(current, fullShipping, 'FORM');
+  const seeded = seedFullShipping(current);
   assert.equal(seeded.validation.status, 'VALID');
   current.draft.senderName = 'Nguyễn Văn An';
   const fields = { ...baseAnalysis().fields, pickup: null, senderPhone: '123' };
@@ -362,7 +370,7 @@ test('Gemini 1 cannot update contact fields or overwrite shipping data', async (
 test('Gemini 2 clarification receives missing shipping data without quote history', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('unified-quote-history');
-  const seeded = updateDraft(current, fullShipping, 'FORM');
+  const seeded = seedFullShipping(current);
   assert.equal(seeded.validation.status, 'VALID');
   current.draft.senderPhone = '0912345678';
   for (let i = 0; i < 7; i++) maybeGenerateQuote(current, { source: 'CHAT', forceRefresh: true });
@@ -424,7 +432,7 @@ test('Gemini failure on call one returns a failure signal without creating an as
 test('Gemini 2 failure preserves Rule Base accepted shipping changes', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('gemini-failure-second-call');
-  const seeded = updateDraft(current, fullShipping, 'FORM');
+  const seeded = seedFullShipping(current);
   assert.equal(seeded.validation.status, 'VALID');
   current.draft.deliveryTime = '';
   const originalVersion = current.draftVersion;
@@ -446,7 +454,7 @@ test('Gemini 2 failure preserves Rule Base accepted shipping changes', async () 
 test('a rejected Rule Base field does not activate the Gemini failure pause', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('gemini-failure-not-rule-reject');
-  const seeded = updateDraft(current, fullShipping, 'FORM');
+  const seeded = seedFullShipping(current);
   assert.equal(seeded.validation.status, 'VALID');
   const invalidUpdate = { ...item('Bánh', 2), operation: 'UPDATE' as const, id: 'missing-item' };
   const result = await processExpressBasic(current, 'Cập nhật mặt hàng', modelCall(
@@ -459,7 +467,7 @@ test('a rejected Rule Base field does not activate the Gemini failure pause', as
   clearExpressBasicSessionsForTests();
 });
 
-test('Express Basic address handling preserves text when the non-fatal province Gemini fallback times out', async () => {
+test('Express Basic address handling preserves text when address validation times out', async () => {
   let calls = 0;
   const address = await resolveExpressBasicAddress(createEmptyDraft(), 'pickup', '123 Đường ABC', 'CHAT', async () => {
     calls++;
@@ -470,7 +478,7 @@ test('Express Basic address handling preserves text when the non-fatal province 
   assert.equal(calls, 1);
   assert.equal(address.state.status, 'UNRESOLVED');
   assert.ok(address.traceSteps.some((step) => step.reason === 'ADDRESS_COLLECTED_PROVINCE_REQUIRED'));
-  assert.ok(address.traceSteps.some((step) => step.node === 'province_extraction' && step.reason === 'PROVINCE_EXTRACTION_FAILED'));
+  assert.ok(address.traceSteps.some((step) => step.node === 'address_gemini_validation' && step.reason === 'ADDRESS_VALIDATION_TECHNICAL_ERROR'));
 });
 
 test('quote context and prompt trace expose the two-call architecture and token totals', async () => {

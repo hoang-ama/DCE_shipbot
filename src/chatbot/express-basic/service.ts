@@ -1,7 +1,7 @@
 import { callGemini, recentHistory, ThinkingLevel, type ModelCall } from '../services/gemini-client';
 import { chatbotAI } from '../../config/chatbot-ai';
 import { ChainError, errorDetail, safeDetail } from '../chains/trace';
-import { cleanPhoneNumber, isGenericCargoWord, isNotValidAddress, isValidVNPhone } from '../extraction/express';
+import { cleanPhoneNumber, isNotValidAddress, isValidVNPhone } from '../extraction/express';
 import type { AITrace, AITraceStep } from '../../shared/types';
 import type { FormValidationIssue, FormValidationResult } from '../../modules/forms/express/types';
 import type { ExpressBasicAnalysis, ExpressBasicResponse, ExpressBasicSession, ExpressBasicDraft, ExpressContactAnalysis, ExpressShippingAnalysis } from './types';
@@ -9,7 +9,7 @@ import { EXPRESS_BASIC_GEMINI_1_SCHEMA, EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_B
 import { EXPRESS_REPLIES } from './rules';
 import { invalidateFormToken } from './session';
 import { sendExpressBasicOpsNotification, type OpsMessageSender } from './ops-notification';
-import { createEmptyDraft, clearResolvedPendingUpdateIssues, isCompletenessBlockingIssue, rememberPendingUpdateIssues, updateDraft } from './draft';
+import { createEmptyDraft, clearResolvedPendingUpdateIssues, isCompletenessBlockingIssue, rememberPendingUpdateIssues, updateDraft, validateExpressBasicItems } from './draft';
 import { resolveExpressBasicAddress } from './info/address';
 import { validateContactAnalysis, validateFinalResponse, validateShippingAnalysis, validateShippingConfirmation, type IgnoredGeminiField } from './validator';
 import { formatVietnamCurrentDateTime, GEMINI_TIME_VALIDATOR_TIMEZONE, validateDeliveryTime } from './time-validator';
@@ -252,9 +252,16 @@ export function validateShippingCollectionDraft(draft: ExpressBasicDraft, pendin
     const value = draft[field];
     const resolution = draft.addressResolution?.[field];
     const resolutionMatchesDraft = Boolean(resolution && resolution.rawAddress.trim() === value?.trim());
+    const textAddress = typeof value === 'string' && Boolean(value.trim()) && !extractGoogleMapsUrl(value) && !/^(?:loc:)?\s*-?\d{1,2}\.\d{3,8}\s*,\s*-?\d{1,3}\.\d{3,8}\s*$/iu.test(value);
     if (resolutionMatchesDraft && resolution?.status !== 'RESOLVED') {
       add(field, resolution?.issue?.code || 'PROVINCE_REQUIRED', resolution?.issue?.message || `Vui lòng bổ sung tỉnh/thành phố của địa chỉ ${field === 'pickup' ? 'lấy hàng' : 'giao hàng'}.`);
-    } else if (typeof value !== 'string' || !value.trim() || (!resolutionMatchesDraft && isNotValidAddress(value))) {
+    } else if (textAddress && (!resolutionMatchesDraft || (resolution?.status === 'RESOLVED' && !resolution.detailValidation))) {
+      add(field, 'ADDRESS_VALIDATION_REQUIRED', 'Địa chỉ đang chờ kiểm tra độ chi tiết.');
+    } else if (resolutionMatchesDraft && resolution?.detailValidation?.status === 'NEEDS_CLARIFICATION') {
+      add(field, 'ADDRESS_DETAIL_REQUIRED', resolution.detailValidation.requirement);
+    } else if (resolutionMatchesDraft && resolution?.detailValidation?.status === 'ERROR') {
+      add(field, 'ADDRESS_VALIDATION_ERROR', 'Chưa thể hoàn tất kiểm tra địa chỉ do lỗi kỹ thuật.');
+    } else if (typeof value !== 'string' || !value.trim() || (!resolutionMatchesDraft && !textAddress && isNotValidAddress(value))) {
       add(field, 'ADDRESS_NEED_CLARIFICATION', `Vui lòng bổ sung địa chỉ ${field === 'pickup' ? 'lấy hàng' : 'giao hàng'} có thể nhận biết được.`);
     }
   }
@@ -264,11 +271,7 @@ export function validateShippingCollectionDraft(draft: ExpressBasicDraft, pendin
   if (!Array.isArray(draft.items) || draft.items.length === 0) {
     add('items', 'CARGO_REQUIRED', 'Vui lòng cho biết loại hàng hóa cần gửi.');
   } else {
-    for (const item of draft.items) {
-      if (typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 200 || isGenericCargoWord(item.name)) {
-        add(`items[${item.id}].name`, 'CARGO_NAME_REQUIRED', 'Vui lòng cho biết tên hàng hóa cụ thể.');
-      }
-    }
+    rejected.push(...validateExpressBasicItems(draft.items));
   }
 
   // Retain only unresolved customer-requested changes that affect one of the
@@ -449,21 +452,28 @@ async function processExpressBasicCollection(
       return result;
     };
     for (const field of ADDRESS_FIELDS) {
-      const value = patch[field];
-      if (typeof value !== 'string') continue;
+      let value = patch[field];
+      if ((typeof value !== 'string' || !value.trim()) && session.draft[field].trim()) {
+        const saved = session.draft.addressResolution?.[field];
+        const savedValue = session.draft[field].trim();
+        const savedIsText = !extractGoogleMapsUrl(savedValue) && !/^(?:loc:)?\s*-?\d{1,2}\.\d{3,8}\s*,\s*-?\d{1,3}\.\d{3,8}\s*$/iu.test(savedValue);
+        if (savedIsText && (!saved || saved.rawAddress.trim() !== savedValue || !saved.detailValidation || saved.detailValidation.address !== savedValue || saved.detailValidation.status === 'ERROR')) value = savedValue;
+      }
+      if (typeof value !== 'string' || !value.trim()) continue;
       const originalUrl = extractGoogleMapsUrl(value);
-      if (!originalUrl || !isAllowedGoogleMapsUrl(originalUrl)) continue;
-      await checkContinue(`BEFORE_MAPS_ADDRESS_${field.toUpperCase()}`);
+      const coordinate = /^(?:loc:)?\s*-?\d{1,2}\.\d{3,8}\s*,\s*-?\d{1,3}\.\d{3,8}\s*$/iu.test(value);
+      if (originalUrl ? !isAllowedGoogleMapsUrl(originalUrl) : coordinate) continue;
+      await checkContinue(`BEFORE_ADDRESS_VALIDATION_${field.toUpperCase()}`);
       const resolution = await resolveExpressBasicAddress(
         session.draft,
         field,
         value,
         'CHAT',
         mapsProvinceModelCall,
-        async () => { await checkContinue(`MAPS_ADDRESS_${field.toUpperCase()}`); return true; },
+        async () => { await checkContinue(`ADDRESS_VALIDATION_${field.toUpperCase()}`); return true; },
         history,
       );
-      await checkContinue(`AFTER_MAPS_ADDRESS_${field.toUpperCase()}`);
+      await checkContinue(`AFTER_ADDRESS_VALIDATION_${field.toUpperCase()}`);
       steps.push(...resolution.traceSteps);
       addressUpdates[field] = resolution.state;
       if (resolution.valueToSave) patch[field] = resolution.valueToSave;
@@ -784,7 +794,13 @@ async function processExpressBasicLegacy(session: ExpressBasicSession, message: 
       }
     };
     for (const field of ADDRESS_FIELDS) {
-      const rawAddress = analysis.fields[field];
+      let rawAddress = analysis.fields[field];
+      if ((typeof rawAddress !== 'string' || !rawAddress.trim()) && session.draft[field].trim()) {
+        const savedText = session.draft[field].trim();
+        const saved = session.draft.addressResolution?.[field];
+        const textValue = !extractGoogleMapsUrl(savedText) && !/^(?:loc:)?\s*-?\d{1,2}\.\d{3,8}\s*,\s*-?\d{1,3}\.\d{3,8}\s*$/iu.test(savedText);
+        if (textValue && (!saved || saved.rawAddress.trim() !== savedText || !saved.detailValidation || saved.detailValidation.address !== savedText || saved.detailValidation.status === 'ERROR')) rawAddress = savedText;
+      }
       if (typeof rawAddress !== 'string' || !rawAddress.trim()) continue;
       const resolution = await resolveExpressBasicAddress(session.draft, field, rawAddress, 'CHAT', provinceModelCall, () => stillCurrent(`ADDRESS_${field.toUpperCase()}`).then(() => true), provinceHistory);
       await stillCurrent(`AFTER_ADDRESS_${field.toUpperCase()}`); steps.push(...resolution.traceSteps); addressUpdates[field] = resolution.state;

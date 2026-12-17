@@ -153,7 +153,7 @@ test('same-version concurrent form patches serialize, with one writer receiving 
   clearExpressBasicSessionsForTests();
 });
 
-test('city-only address can replace a detailed address while invalid sibling fields remain rejected', () => {
+test('city-only address remains marked for detail clarification while invalid sibling fields remain rejected', () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('form-sync-invalid');
   session.draft.pickup = '293 phố Vọng, Hà Nội';
@@ -162,9 +162,12 @@ test('city-only address can replace a detailed address while invalid sibling fie
     pickup: 'Hà Nội',
     destination: '123 Lạch Tray, Hải Phòng',
     items: [{ id: 'goods-1', weight: -5, weightUnit: 'kg' }],
-  }, 'FORM');
+  }, 'FORM', {
+    pickup: { rawAddress: 'Hà Nội', normalizedAddress: 'Hà Nội', city: 'Hà Nội', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'NEEDS_CLARIFICATION', requirement: 'Bổ sung số nhà hoặc địa điểm cụ thể.', address: 'Hà Nội' } },
+    destination: { rawAddress: '123 Lạch Tray, Hải Phòng', normalizedAddress: '123 Lạch Tray, Hải Phòng', city: 'Hải Phòng', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'VALID', requirement: '', address: '123 Lạch Tray, Hải Phòng' } },
+  });
   assert.equal(result.draft.pickup, 'Hà Nội');
-  assert.equal(result.validation.rejected.some((issue) => issue.field === 'pickup'), false);
+  assert.ok(result.validation.rejected.some((issue) => issue.field === 'pickup' && issue.code === 'ADDRESS_DETAIL_REQUIRED'));
   assert.equal(result.draft.destination, '123 Lạch Tray, Hải Phòng');
   assert.equal(result.draft.items[0].weight, 2);
   assert.ok(result.rejectedFields.some((issue) => issue.field === 'items[goods-1].weight'));

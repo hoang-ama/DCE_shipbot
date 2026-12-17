@@ -6,6 +6,7 @@ import { acknowledgeFlowDelivery } from '../src/chatbot/express-basic/flow';
 import { clearExpressBasicSessionsForTests, getOrCreateSession } from '../src/chatbot/express-basic/session';
 import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SYSTEM } from '../src/chatbot/express-basic/prompt';
 import { GEMINI_TIME_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/time-validator';
+import { ADDRESS_DETAIL_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
 import type { ModelCall } from '../src/chatbot/services/gemini-client';
 
 function extraction(fields: Record<string, unknown> = {}) {
@@ -19,7 +20,7 @@ function extraction(fields: Record<string, unknown> = {}) {
 const fullFields = {
   pickup: 'Số 1 Đại Cồ Việt, Hà Nội',
   destination: '20 Bạch Đằng, Đà Nẵng',
-  items: [{ operationId: 'add-files', operation: 'ADD', id: null, name: 'Hồ sơ', quantity: 1, weight: null, weightUnit: null, dimensions: null }],
+  items: [{ operationId: 'add-files', operation: 'ADD', id: null, name: 'Hồ sơ', quantity: 1, weight: 1, weightUnit: 'kg', dimensions: null }],
   deliveryTime: 'Sáng mai',
 };
 
@@ -29,11 +30,11 @@ test('complete collection summarizes once without quote, pricing or confirmation
   const calledSystems: string[] = [];
   const call: ModelCall = async (system) => {
     calledSystems.push(system);
-    return { value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? extraction(fullFields) : { reply: 'unexpected extra call' }, detail: {} };
+    return { value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? extraction(fullFields) : system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: true, detailRequirement: '' } : { reply: 'unexpected extra call' }, detail: {} };
   };
   const result = await processExpressBasic(session, 'Gửi hồ sơ từ Hà Nội tới Đà Nẵng sáng mai.', call);
 
-  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM]);
+  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM]);
   assert.equal(result.deliveryTransition?.type, 'SUMMARY');
   assert.equal(result.stage, 'SUMMARY_PENDING');
   assert.equal(session.quoteHistory.length, 0);
@@ -53,6 +54,7 @@ test('incomplete collection asks through Gemini 2 and remains open', async () =>
   const calledSystems: string[] = [];
   const call: ModelCall = async (system) => {
     calledSystems.push(system);
+    if (system === ADDRESS_DETAIL_VALIDATOR_SYSTEM) return { value: { detailSufficient: true, detailRequirement: '' }, detail: {} };
     if (system === GEMINI_TIME_VALIDATOR_SYSTEM) throw new Error('time AI is not part of collection');
     return { value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM
       ? extraction({ pickup: 'Hà Nội', items: fullFields.items })
@@ -60,7 +62,7 @@ test('incomplete collection asks through Gemini 2 and remains open', async () =>
   };
   const result = await processExpressBasic(session, 'Tôi gửi hồ sơ từ Hà Nội.', call);
 
-  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM]);
+  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM]);
   assert.equal(result.deliveryTransition, undefined);
   assert.equal(result.stage, 'COLLECTING_SHIPPING');
   assert.equal(session.status, 'ACTIVE');
@@ -76,12 +78,12 @@ test('requestQuote and price-related draft attributes never invoke Route B or Pr
   const calledSystems: string[] = [];
   const call: ModelCall = async (system) => {
     calledSystems.push(system);
-    return { value: extraction(fullFields), detail: {} };
+    return { value: system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: true, detailRequirement: '' } : extraction(fullFields), detail: {} };
   };
   const result = await processExpressBasic(session, 'Gửi hồ sơ, cho tôi biết giá luôn.', call);
 
   assert.equal(result.deliveryTransition?.type, 'SUMMARY');
-  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM]);
+  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM]);
   assert.equal(session.quoteHistory.length, 0);
   assert.equal(result.quoteVersion, undefined);
   assert.equal([EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SYSTEM].some((prompt) => calledSystems.includes(prompt)), false);
