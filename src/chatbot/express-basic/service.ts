@@ -642,7 +642,7 @@ async function processExpressBasicLegacy(session: ExpressBasicSession, message: 
       receiverName: oldDraft.receiverName ?? null, receiverPhone: oldDraft.receiverPhone ?? null };
     const flow = ensureFlow(session);
     const history = recentHistory(session.history, message).slice(-7);
-    const provinceHistory = [...history, { role: 'user' as const, content: message }].slice(-7);
+    const provinceHistory = history;
     let shippingEditNeedsClarification = false;
     steps.push({ node: 'express_route', status: 'info', reason: 'ROUTE_SELECTED', detail: { route: getCurrentRoute(session), stage: flow.stage, draftVersion: session.draftVersion } });
 

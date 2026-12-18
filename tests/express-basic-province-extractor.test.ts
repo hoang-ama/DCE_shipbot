@@ -80,7 +80,7 @@ test('ambiguous text uses one combined address validation, preserves customer te
     '18/20/90/191 Đà Nẵng, Ngô Quyền, Hải Phòng',
     'CHAT',
     async (_system, input) => {
-      assert.deepEqual(input, { address: '18/20/90/191 Đà Nẵng, Ngô Quyền, Hải Phòng' });
+      assert.deepEqual(input, { address: '18/20/90/191 Đà Nẵng, Ngô Quyền, Hải Phòng', history: [{ role: 'user', content: 'Địa chỉ lấy hàng ở Hải Phòng' }] });
       return { value: { city: 'Hải Phòng', detailSufficient: true, detailRequirement: '' }, detail: { metadata: usage } };
     },
     undefined,
@@ -119,13 +119,32 @@ test('address validation is independent per address and reuses unchanged validat
   assert.equal(unchanged.state.city, 'Hải Phòng');
   assert.equal(unchanged.geminiCalls, 0);
   assert.equal(calls, 2);
+
+  const contextChanged = await resolveExpressBasicAddress(saved.draft, 'pickup', pickup.valueToSave!, 'CHAT', model, undefined, [
+    { role: 'user', content: 'Địa chỉ giao hàng là ở Quảng Ninh' },
+  ]);
+  assert.equal(contextChanged.geminiCalls, 1, 'a changed address context invalidates the cached validator result');
+  const contextSession = draftSession(saved.draft);
+  const contextSaved = updateDraft(contextSession, { pickup: contextChanged.valueToSave }, 'CHAT', { pickup: contextChanged.state });
+  const irrelevantContext = await resolveExpressBasicAddress(contextSaved.draft, 'pickup', pickup.valueToSave!, 'CHAT', model, undefined, [
+    { role: 'user', content: 'Địa chỉ giao hàng là ở Quảng Ninh' },
+    { role: 'user', content: 'Cảm ơn bạn' },
+  ]);
+  assert.equal(irrelevantContext.geminiCalls, 0, 'irrelevant conversation changes do not invalidate cached address validation');
+  const sameContext = await resolveExpressBasicAddress(contextSaved.draft, 'pickup', pickup.valueToSave!, 'CHAT', model, undefined, [
+    { role: 'user', content: 'Địa chỉ giao hàng là ở Quảng Ninh' },
+  ]);
+  assert.equal(sameContext.geminiCalls, 0, 'an unchanged address and context reuse the validator result');
+  assert.equal(calls, 3);
 });
 
 test('pickup and destination text use separate combined validators, including Form addresses', async () => {
   let calls = 0;
+  const addresses: string[] = [];
   const model: ModelCall = async (system, input) => {
     calls++;
     const address = (input as { address: string }).address;
+    addresses.push(address);
     return { value: system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: true, detailRequirement: '' } : { city: address.includes('Quảng Ninh') ? 'Quảng Ninh' : 'Hải Phòng', detailSufficient: true, detailRequirement: '' }, detail: { metadata: usage } };
   };
   const pickup = await resolveExpressBasicAddress(createEmptyDraft(), 'pickup', 'Đà Nẵng, Ngô Quyền, Hải Phòng', 'CHAT', model);
@@ -135,6 +154,7 @@ test('pickup and destination text use separate combined validators, including Fo
   assert.equal(pickup.geminiCalls, 1);
   assert.equal(destination.geminiCalls, 1);
   assert.equal(calls, 2);
+  assert.deepEqual(addresses, ['Đà Nẵng, Ngô Quyền, Hải Phòng', 'Đà Nẵng, Ngô Quyền, Quảng Ninh']);
 
   const formAddress = await resolveExpressBasicAddress(createEmptyDraft(), 'pickup', '246 Minh Khai', 'FORM', model);
   assert.equal(formAddress.geminiCalls, 1);
@@ -179,14 +199,18 @@ test('active collection validates new plain-text addresses and reuses validated 
       },
     },
   };
-  session.history = Array.from({ length: 10 }, (_, index) => ({ role: index % 2 ? 'model' as const : 'user' as const, content: `old-${index}` }));
+  session.history = [
+    ...Array.from({ length: 10 }, (_, index) => ({ role: index % 2 ? 'model' as const : 'user' as const, content: `old-${index}` })),
+    { role: 'user', content: 'Địa chỉ lấy hàng ở Đà Nẵng, Ngô Quyền, Hải Phòng' },
+  ];
   let calls = 0;
   let extractionInput: any;
+  let validatorInput: any;
   const incomingPickup = 'Đà Nẵng, Ngô Quyền, Hải Phòng';
   const model: ModelCall = async (system, input) => {
     calls++;
     if (system === ADDRESS_DETAIL_VALIDATOR_SYSTEM) return { value: { detailSufficient: true, detailRequirement: '' }, detail: {} };
-    if (system === ADDRESS_COMBINED_VALIDATOR_SYSTEM) return { value: { city: 'Hải Phòng', detailSufficient: true, detailRequirement: '' }, detail: {} };
+    if (system === ADDRESS_COMBINED_VALIDATOR_SYSTEM) { validatorInput = input; return { value: { city: 'Hải Phòng', detailSufficient: true, detailRequirement: '' }, detail: {} }; }
     if (system === EXPRESS_BASIC_SYSTEM) {
       extractionInput = input;
       return { value: {
@@ -200,6 +224,12 @@ test('active collection validates new plain-text addresses and reuses validated 
   const result = await processExpressBasic(session, 'Địa chỉ lấy hàng ở Đà Nẵng, Ngô Quyền, Hải Phòng', model, { channel: 'WEB_TEST' });
   assert.equal(calls, 3);
   assert.equal(extractionInput.history.length, 7);
+  assert.deepEqual(validatorInput.history, [
+    { role: 'model', content: 'old-7' },
+    { role: 'user', content: 'old-8' },
+    { role: 'model', content: 'old-9' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(validatorInput.history), /Địa chỉ lấy hàng ở Đà Nẵng/u);
   assert.equal(result.draft.pickup, incomingPickup);
   assert.equal(result.draft.destination, '293 phố Vọng, Hà Nội');
   assert.equal(result.validation?.status, 'VALID');

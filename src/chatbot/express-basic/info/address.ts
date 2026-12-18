@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { ChainError, safeDetail } from '../../chains/trace';
 import type { AITraceStep } from '../../../shared/types';
 import { expandMapsUrl, isAllowedGoogleMapsUrl } from '../../../shared/data/googleMapsLinks';
+import { removeVietnameseDiacritics, VN_PROVINCES } from '../../../shared/data/vnAdministrative';
 import {
   extractGoogleMapsMetadata,
   parseGoogleMapsLocation,
@@ -8,7 +10,7 @@ import {
 } from '../../../shared/data/vnAdministrative';
 import type { ModelCall } from '../../services/gemini-client';
 import { extractProvinceWithGemini, verifyProvinceName, type ProvinceConversationMessage } from './province-extractor';
-import { validateAddressCombined, validateAddressDetail } from './address-validator';
+import { prepareAddressValidationHistory, validateAddressCombined, validateAddressDetail } from './address-validator';
 import { reverseGeocodeWithVietmap, type VietmapResult } from './vietmap';
 import { extractGoogleMapsUrl, formatGoogleMapsDisplayAddress } from './address-display';
 import type {
@@ -42,7 +44,7 @@ function issueFor(field: ExpressAddressField, code: string): FormValidationIssue
       : code === 'MAPS_PROVINCE_CONFLICT'
         ? `Thông tin Google Maps và địa chỉ tra cứu chưa thống nhất. Anh/chị vui lòng xác nhận tỉnh/thành phố của ${label} giúp em ạ.`
       : code === 'ADDRESS_DETAIL_REQUIRED'
-        ? 'Anh/chị vui lòng bổ sung số nhà hoặc tên địa điểm cụ thể để xác định địa chỉ ạ.'
+        ? 'Anh/chị vui lòng bổ sung phường/xã hoặc địa danh cụ thể hơn để xác định địa chỉ ạ.'
       : code === 'ADDRESS_VALIDATION_ERROR'
         ? 'Địa chỉ đang được kiểm tra lại; anh/chị vui lòng thử gửi lại sau ạ.'
       : `Em đã ghi nhận địa chỉ. Anh/chị vui lòng bổ sung tỉnh/thành phố của ${label} để em tính giá ạ.`,
@@ -51,6 +53,29 @@ function issueFor(field: ExpressAddressField, code: string): FormValidationIssue
 
 function isPlaceCoordinateSource(source: string | null): source is 'PLACE' | 'QUERY' {
   return source === 'PLACE' || source === 'QUERY';
+}
+
+function isProvinceOnlyAddress(address: string, city: string | null): boolean {
+  if (!city) return false;
+  const normalize = (value: string) => removeVietnameseDiacritics(value)
+    .replace(/\b(?:viet nam|vietnam|vn)\b/gu, ' ')
+    .replace(/\b(?:tinh|thanh pho|tp|city)\b/gu, ' ')
+    .replace(/[^a-z0-9]+/gu, ' ')
+    .trim()
+    .replace(/\s+/gu, ' ');
+  const province = VN_PROVINCES.find((item) => normalize(item.standardName) === normalize(city));
+  return [city, ...(province?.aliases || [])].some((name) => normalize(address) === normalize(name));
+}
+
+function validationContextKey(validator: 'DETAIL' | 'CITY+DETAIL', address: string, history: ProvinceConversationMessage[]): string {
+  const relevantHistory = prepareAddressValidationHistory(history).filter(({ content }) => {
+    const normalized = removeVietnameseDiacritics(content);
+    return Boolean(resolveProvinceFromAddress(content).city)
+      || /\b(?:dia chi|diem lay|diem giao|lay hang|giao hang|phuong|xa|thon|ngo|ngach|duong|toa nha|so nha|google maps|maps|chuyen den|doi dia chi)\b/u.test(normalized);
+  });
+  return createHash('sha256')
+    .update(JSON.stringify({ validator, address, history: relevantHistory }))
+    .digest('hex');
 }
 
 function mapAddressState(
@@ -280,51 +305,67 @@ export async function resolveExpressBasicAddress(
     }
   } else {
     const previousResolution = currentDraft.addressResolution?.[field];
-    const unchangedValidatedText = inputType === 'TEXT' && currentDraft[field].trim() === value
-      && previousResolution?.detailValidation?.address === value
-      && previousResolution.detailValidation.status !== 'ERROR';
-    if (unchangedValidatedText && previousResolution) {
-      city = previousResolution.city || null;
-      detailValidation = structuredClone(previousResolution.detailValidation);
-      resolutionSource = previousResolution.source || 'PREVIOUSLY_VALIDATED';
-    } else {
-      const direct = resolveProvinceFromAddress(value);
-      city = direct.city;
-      resolutionSource = direct.source;
-      if (!city && isCoordinate(value)) {
-        const metadata = extractGoogleMapsMetadata(value);
-        if (metadata.coordinateSource === 'QUERY') city = provinceFromMapText(metadata.areaHint || '');
-        if (city) resolutionSource = 'GOOGLE_MAPS_LOCAL_DATA';
-      }
+    const direct = resolveProvinceFromAddress(value);
+    city = direct.city;
+    resolutionSource = direct.source;
+    if (!city && isCoordinate(value)) {
+      const metadata = extractGoogleMapsMetadata(value);
+      if (metadata.coordinateSource === 'QUERY') city = provinceFromMapText(metadata.areaHint || '');
+      if (city) resolutionSource = 'GOOGLE_MAPS_LOCAL_DATA';
+    }
 
-      if (inputType === 'TEXT') {
+    if (inputType === 'TEXT') {
+      const existingAddress = currentDraft[field].trim();
+      const addsKnownCity = Boolean(city && existingAddress && value.replace(/\s+/gu, ' ').trim().toLocaleLowerCase('vi-VN') === city.replace(/\s+/gu, ' ').trim().toLocaleLowerCase('vi-VN') && !resolveProvinceFromAddress(existingAddress).city);
+      const addressForDetail = addsKnownCity ? `${existingAddress}, ${city}` : value;
+      const validator = city ? 'DETAIL' : 'CITY+DETAIL';
+      const contextKey = validationContextKey(validator, addressForDetail, history);
+      const unchangedValidatedText = currentDraft[field].trim() === value
+        && previousResolution?.detailValidation?.address === value
+        && previousResolution.detailValidation.status !== 'ERROR'
+        && previousResolution.detailValidation.contextKey === contextKey;
+      if (unchangedValidatedText && previousResolution) {
+        city = previousResolution.city || null;
+        detailValidation = structuredClone(previousResolution.detailValidation);
+        resolutionSource = previousResolution.source || 'PREVIOUSLY_VALIDATED';
+      } else {
         geminiCalls = modelCall ? 1 : 0;
-        const existingAddress = currentDraft[field].trim();
-        const addsKnownCity = Boolean(city && existingAddress && value.replace(/\s+/gu, ' ').trim().toLocaleLowerCase('vi-VN') === city.replace(/\s+/gu, ' ').trim().toLocaleLowerCase('vi-VN') && !resolveProvinceFromAddress(existingAddress).city);
-        const addressForDetail = addsKnownCity ? `${existingAddress}, ${city}` : value;
-        const usedDetailValidator = Boolean(city);
         if (!modelCall) {
-          detailValidation = { status: 'ERROR', requirement: '', address: value };
+          detailValidation = { status: 'ERROR', requirement: '', address: value, contextKey };
         } else {
           try {
             if (city) {
-              const checked = await validateAddressDetail(addressForDetail, modelCall);
+              const checked = await validateAddressDetail(addressForDetail, modelCall, history);
               tokenUsage = checked.tokenUsage;
-              detailValidation = { status: checked.detailSufficient ? 'VALID' : 'NEEDS_CLARIFICATION', requirement: checked.detailRequirement, address: addsKnownCity ? existingAddress : value };
+              const cityOnly = isProvinceOnlyAddress(addressForDetail, city);
+              const detailSufficient = checked.detailSufficient && !cityOnly;
+              detailValidation = {
+                status: detailSufficient ? 'VALID' : 'NEEDS_CLARIFICATION',
+                requirement: cityOnly ? 'Bổ sung phường/xã hoặc địa danh cụ thể hơn.' : checked.detailRequirement,
+                address: addsKnownCity ? existingAddress : value,
+                contextKey,
+              };
             } else {
-              const checked = await validateAddressCombined(value, modelCall);
+              const checked = await validateAddressCombined(value, modelCall, history);
               tokenUsage = checked.tokenUsage;
               city = checked.city;
-              detailValidation = { status: checked.detailSufficient ? 'VALID' : 'NEEDS_CLARIFICATION', requirement: checked.detailRequirement, address: value };
+              const cityOnly = isProvinceOnlyAddress(value, city);
+              const detailSufficient = checked.detailSufficient && !cityOnly;
+              detailValidation = {
+                status: detailSufficient ? 'VALID' : 'NEEDS_CLARIFICATION',
+                requirement: cityOnly ? 'Bổ sung phường/xã hoặc địa danh cụ thể hơn.' : checked.detailRequirement,
+                address: value,
+                contextKey,
+              };
               resolutionSource = city ? 'GEMINI_COMBINED_VALIDATOR' : 'UNRESOLVED';
             }
           } catch (error) {
             if (error instanceof Error && error.message === 'EXPRESS_BASIC_SUPERSEDED') throw error;
-            detailValidation = { status: 'ERROR', requirement: '', address: value };
+            detailValidation = { status: 'ERROR', requirement: '', address: value, contextKey };
           }
         }
-        traceSteps.push({ node: 'address_gemini_validation', status: detailValidation?.status === 'ERROR' ? 'error' : 'ok', reason: detailValidation?.status === 'ERROR' ? 'ADDRESS_VALIDATION_TECHNICAL_ERROR' : 'ADDRESS_VALIDATION_COMPLETED', detail: safeDetail({ field, validator: usedDetailValidator ? 'DETAIL' : 'COMBINED', city, detailSufficient: detailValidation?.status === 'VALID', tokenUsage }) });
       }
+      traceSteps.push({ node: 'address_gemini_validation', status: detailValidation?.status === 'ERROR' ? 'error' : 'ok', reason: detailValidation?.status === 'ERROR' ? 'ADDRESS_VALIDATION_TECHNICAL_ERROR' : 'ADDRESS_VALIDATION_COMPLETED', detail: safeDetail({ field, validator, city, detailSufficient: detailValidation?.status === 'VALID', tokenUsage }) });
     }
     if (detailValidation?.status === 'ERROR') issueCode = 'ADDRESS_VALIDATION_ERROR';
     else if (!city) issueCode = 'PROVINCE_REQUIRED';

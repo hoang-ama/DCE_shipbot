@@ -131,6 +131,7 @@ formsRouter.patch('/api/forms/express/session/:token', express.json({ limit: '64
         'FORM',
         callGemini,
         () => isZaloAutomationPaused(session).then((paused) => !paused),
+        session.history.map(({ role, content }) => ({ role, content })),
       );
       if (!isCurrentSession(session) || getSessionByFormToken(token) !== session || session.status !== 'ACTIVE') {
         return res.status(410).json({ error: 'FORM_SESSION_EXPIRED' });

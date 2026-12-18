@@ -26,7 +26,7 @@ test('preserves Giao Thủy, Nam Định exactly and resolves only its province 
   const raw = 'Giao Thủy, Nam Định';
   const result = await resolveExpressBasicAddress(fullDraft(), 'pickup', raw, 'CHAT', async (_system, input) => {
     calls++;
-    assert.deepEqual(input, { address: raw });
+    assert.deepEqual(input, { address: raw, history: [] });
     return { value: { detailSufficient: true, detailRequirement: '' }, detail: {} };
   });
   assert.equal(result.valueToSave, raw);
@@ -73,7 +73,7 @@ test('stores address when province is unknown and asks only for province/city', 
   assert.equal(validateExpressDraft(updated.draft).status, 'NEED_CLARIFICATION');
 });
 
-test('province/city alone is sufficient and common road names do not imply a province', () => {
+test('province-only text resolves the city candidate while common road names do not imply one', () => {
   assert.equal(resolveProvinceFromAddress('Hà Nội').city, 'Hà Nội');
   assert.equal(resolveProvinceFromAddress('Hải Phòng').city, 'Hải Phòng');
   assert.equal(resolveProvinceFromAddress('Nam Định').city, 'Nam Định');

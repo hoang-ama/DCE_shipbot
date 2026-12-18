@@ -52,5 +52,5 @@ export interface ExpressAddressResolutionState {
   vietmapAddress?: string | null;
   apiVerified?: boolean;
   /** Text-address detail validation, independent of province resolution. */
-  detailValidation?: { status: 'VALID' | 'NEEDS_CLARIFICATION' | 'ERROR'; requirement: string; address: string };
+  detailValidation?: { status: 'VALID' | 'NEEDS_CLARIFICATION' | 'ERROR'; requirement: string; address: string; contextKey?: string };
 }
