@@ -366,7 +366,15 @@ test('GE2 checks both changed text addresses together and only failing detail bl
     } }, detail: {} };
   });
   assert.deepEqual(Object.keys(finalInput.requirements).sort(), ['destination', 'pickup']);
-  assert.equal(finalInput.requirements.pickup[0], 'Địa chỉ đủ chi tiết nếu có phường/xã, đơn vị hành chính tương đương hoặc thông tin cụ thể hơn như thôn, xóm, ngõ, số nhà kèm tên đường, tòa nhà hoặc địa điểm cụ thể. Không bắt buộc có phường/xã nếu đã đủ chi tiết. Không tự bịa, không xác minh địa danh.');
+  const pickupDetailRequirement = finalInput.requirements.pickup[0] as string;
+  assert.match(pickupDetailRequirement, /đáp ứng ít nhất một trong các điều kiện sau/u);
+  assert.match(pickupDetailRequirement, /có phường\/xã/u);
+  assert.match(pickupDetailRequirement, /số nhà kèm tên đường, phố/u);
+  assert.match(pickupDetailRequirement, /ngõ, ngách, hẻm, thôn, xóm, bản, ấp hoặc tổ dân phố có định danh/u);
+  assert.match(pickupDetailRequirement, /tên tòa nhà, chung cư, khu đô thị, nhà máy, kho hàng, trường học, bệnh viện/u);
+  assert.match(pickupDetailRequirement, /Không bắt buộc có phường\/xã nếu đã đủ chi tiết/u);
+  assert.match(pickupDetailRequirement, /tỉnh\/thành phố, quận\/huyện, tên đường hoặc khu vực chung chung/u);
+  assert.match(pickupDetailRequirement, /không sử dụng độ chi tiết của địa chỉ cũ đã bị thay thế/u);
   assert.deepEqual(finalInput.rejectedFields.filter((issue: any) => ['pickup', 'destination'].includes(issue.field)), []);
   assert.equal(result.draft.addressResolution?.pickup?.detailValidation?.status, 'VALID');
   assert.equal(result.draft.addressResolution?.destination?.detailValidation?.status, 'NEEDS_CLARIFICATION');
@@ -387,10 +395,12 @@ test('GE2 detail success does not clear a backend missing-city issue', async () 
     requirements = (input as any).requirements;
     return { value: { reply: 'Anh/chị vui lòng bổ sung tỉnh/thành phố ạ.', addressValidation: { pickup: true } }, detail: {} };
   });
-  assert.deepEqual(requirements.pickup, [
-    'Địa chỉ đủ chi tiết nếu có phường/xã, đơn vị hành chính tương đương hoặc thông tin cụ thể hơn như thôn, xóm, ngõ, số nhà kèm tên đường, tòa nhà hoặc địa điểm cụ thể. Không bắt buộc có phường/xã nếu đã đủ chi tiết. Không tự bịa, không xác minh địa danh.',
-    'Chưa xác định được tỉnh/thành phố.',
-  ]);
+  assert.equal(requirements.pickup.length, 2);
+  const pickupDetailRequirement = requirements.pickup[0] as string;
+  assert.match(pickupDetailRequirement, /đáp ứng ít nhất một trong các điều kiện sau/u);
+  assert.match(pickupDetailRequirement, /số nhà kèm tên đường, phố/u);
+  assert.match(pickupDetailRequirement, /không xác định tỉnh\/thành phố/u);
+  assert.equal(requirements.pickup[1], 'Chưa xác định được tỉnh/thành phố.');
   assert.equal(result.draft.addressResolution?.pickup?.detailValidation?.status, 'VALID');
   assert.equal(result.draft.addressResolution?.pickup?.city, null);
   assert.equal(result.validation?.status, 'NEED_CLARIFICATION');
