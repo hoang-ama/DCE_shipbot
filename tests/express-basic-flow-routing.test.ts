@@ -4,9 +4,8 @@ import test from 'node:test';
 import { processExpressBasic } from '../src/chatbot/express-basic/service';
 import { acknowledgeFlowDelivery } from '../src/chatbot/express-basic/flow';
 import { clearExpressBasicSessionsForTests, getOrCreateSession } from '../src/chatbot/express-basic/session';
-import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SYSTEM } from '../src/chatbot/express-basic/prompt';
+import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SYSTEM } from '../src/chatbot/express-basic/prompt';
 import { GEMINI_TIME_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/time-validator';
-import { ADDRESS_DETAIL_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
 import type { ModelCall } from '../src/chatbot/services/gemini-client';
 
 function extraction(fields: Record<string, unknown> = {}) {
@@ -28,13 +27,14 @@ test('complete collection summarizes once without quote, pricing or confirmation
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('flow-complete-collection');
   const calledSystems: string[] = [];
-  const call: ModelCall = async (system) => {
+  const call: ModelCall = async (system, input) => {
     calledSystems.push(system);
-    return { value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? extraction(fullFields) : system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: true, detailRequirement: '' } : { reply: 'unexpected extra call' }, detail: {} };
+    const requirements = (input as any)?.requirements || {};
+    return { value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? extraction(fullFields) : { reply: 'unexpected extra call', addressValidation: Object.fromEntries(Object.keys(requirements).map((field) => [field, true])) }, detail: {} };
   };
   const result = await processExpressBasic(session, 'Gửi hồ sơ từ Hà Nội tới Đà Nẵng sáng mai.', call);
 
-  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM]);
+  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
   assert.equal(result.deliveryTransition?.type, 'SUMMARY');
   assert.equal(result.stage, 'SUMMARY_PENDING');
   assert.equal(session.quoteHistory.length, 0);
@@ -52,17 +52,16 @@ test('incomplete collection asks through Gemini 2 and remains open', async () =>
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('flow-incomplete-collection');
   const calledSystems: string[] = [];
-  const call: ModelCall = async (system) => {
+  const call: ModelCall = async (system, input) => {
     calledSystems.push(system);
-    if (system === ADDRESS_DETAIL_VALIDATOR_SYSTEM) return { value: { detailSufficient: true, detailRequirement: '' }, detail: {} };
     if (system === GEMINI_TIME_VALIDATOR_SYSTEM) throw new Error('time AI is not part of collection');
     return { value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM
       ? extraction({ pickup: 'Hà Nội', items: fullFields.items })
-      : { reply: 'Anh/chị cho em xin thêm địa chỉ giao hàng và thời gian giao nhận ạ.' }, detail: {} };
+      : { reply: 'Anh/chị cho em xin thêm địa chỉ giao hàng và thời gian giao nhận ạ.', addressValidation: Object.fromEntries(Object.keys((input as any)?.requirements || {}).map((field) => [field, true])) }, detail: {} };
   };
   const result = await processExpressBasic(session, 'Tôi gửi hồ sơ từ Hà Nội.', call);
 
-  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM]);
+  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
   assert.equal(result.deliveryTransition, undefined);
   assert.equal(result.stage, 'COLLECTING_SHIPPING');
   assert.equal(session.status, 'ACTIVE');
@@ -76,14 +75,14 @@ test('requestQuote and price-related draft attributes never invoke Route B or Pr
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('flow-no-pricing');
   const calledSystems: string[] = [];
-  const call: ModelCall = async (system) => {
+  const call: ModelCall = async (system, input) => {
     calledSystems.push(system);
-    return { value: system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: true, detailRequirement: '' } : extraction(fullFields), detail: {} };
+    return { value: system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? extraction(fullFields) : { reply: '', addressValidation: Object.fromEntries(Object.keys((input as any)?.requirements || {}).map((field) => [field, true])) }, detail: {} };
   };
   const result = await processExpressBasic(session, 'Gửi hồ sơ, cho tôi biết giá luôn.', call);
 
   assert.equal(result.deliveryTransition?.type, 'SUMMARY');
-  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM]);
+  assert.deepEqual(calledSystems, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
   assert.equal(session.quoteHistory.length, 0);
   assert.equal(result.quoteVersion, undefined);
   assert.equal([EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SYSTEM].some((prompt) => calledSystems.includes(prompt)), false);

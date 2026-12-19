@@ -5,7 +5,7 @@ import type { ModelCall } from '../src/chatbot/services/gemini-client';
 import { processExpressBasic, validateShippingCollectionDraft } from '../src/chatbot/express-basic/service';
 import { clearExpressBasicSessionsForTests, getOrCreateSession } from '../src/chatbot/express-basic/session';
 import { acknowledgeFlowDelivery } from '../src/chatbot/express-basic/flow';
-import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM } from '../src/chatbot/express-basic/prompt';
+import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM } from '../src/chatbot/express-basic/prompt';
 import { ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_COMBINED_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
 import { validateExpressBasicItems } from '../src/chatbot/express-basic/draft';
 import type { ExpressShippingAnalysis } from '../src/chatbot/express-basic/types';
@@ -28,10 +28,10 @@ const newItem = (name = 'Quần áo') => ({
 const model = (first: ExpressShippingAnalysis, secondReply = 'Em vui lòng cho em xin thêm thông tin ạ.', calls: string[] = []): ModelCall => async (system, input) => {
   calls.push(system);
   const address = (input as { address?: string } | undefined)?.address || '';
+  const requirements = (input as { requirements?: Partial<Record<'pickup' | 'destination', string[]>> }).requirements || {};
   const value = system === EXPRESS_BASIC_GEMINI_1_SYSTEM ? first
-    : system === ADDRESS_DETAIL_VALIDATOR_SYSTEM ? { detailSufficient: !['Hà Nội', 'Đà Nẵng'].includes(address), detailRequirement: ['Hà Nội', 'Đà Nẵng'].includes(address) ? 'Bổ sung số nhà hoặc tên địa điểm cụ thể.' : '' }
-      : system === ADDRESS_COMBINED_VALIDATOR_SYSTEM ? { city: null, detailSufficient: false, detailRequirement: 'Bổ sung địa điểm cụ thể.' }
-        : { reply: secondReply };
+    : system === EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM ? { reply: secondReply, addressValidation: Object.fromEntries(Object.keys(requirements).map((field) => [field, true])) }
+      : { reply: secondReply, addressValidation: {} };
   return { value, detail: { rawOutput: JSON.stringify(value), metadata: {} } };
 };
 
@@ -44,7 +44,7 @@ test('collection completes with four fields, uses one Gemini call, and summary i
     items: [{ ...newItem('Quần áo'), quantity: 2 }], deliveryTime: 'sáng mai',
   }), '', calls));
 
-  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM]);
+  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
   assert.equal(result.deliveryTransition?.type, 'SUMMARY');
   assert.equal(result.stage, 'SUMMARY_PENDING');
   assert.equal(session.flow?.stage, 'SUMMARY_PENDING');
@@ -74,7 +74,7 @@ test('missing collection data calls only Gemini 1 and Gemini 2 and keeps session
     pickup: 'Hà Nội', destination: 'Đà Nẵng',
   }), 'Anh/chị cho em xin thông tin hàng hóa và thời gian giao nhận ạ.', calls));
 
-  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM]);
+  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
   assert.equal(result.deliveryTransition, undefined);
   assert.equal(result.stage, 'COLLECTING_SHIPPING');
   assert.equal(session.flow?.stage, 'COLLECTING_SHIPPING');
@@ -82,6 +82,46 @@ test('missing collection data calls only Gemini 1 and Gemini 2 and keeps session
   assert.match(result.reply, /thời gian giao nhận/u);
   assert.equal(session.quoteHistory.length, 0);
   clearExpressBasicSessionsForTests();
+});
+
+test('GE2 receives alternative address detail requirements and current draft despite an earlier ward request', async () => {
+  clearExpressBasicSessionsForTests();
+  const session = getOrCreateSession('collection-address-detail-policy');
+  const address = '29 Cửa Bắc, Hà Nội';
+  session.draft.pickup = address;
+  session.draft.destination = 'Nhà văn hóa thôn Tràng, Vĩnh Bảo, Hải Phòng';
+  session.draft.items = [{ id: 'item-1', name: 'Hồ sơ', quantity: 1, weight: 1, weightUnit: 'kg', dimensions: null }];
+  session.draft.deliveryTime = 'sáng mai';
+  const priorWardRequest = 'Vui lòng bổ sung phường/xã cho địa chỉ lấy hàng.';
+  session.history.push({ role: 'model', content: priorWardRequest });
+  const gemini2Inputs: Array<{ currentDraft: Record<string, unknown>; history: Array<{ content: string }>; requirements: Record<string, string[]> }> = [];
+  const call: ModelCall = async (system, input) => {
+    if (system === EXPRESS_BASIC_GEMINI_1_SYSTEM) return { value: analysis(), detail: {} };
+    assert.equal(system, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM);
+    gemini2Inputs.push(input as typeof gemini2Inputs[number]);
+    return { value: { reply: '', addressValidation: { pickup: true, destination: true } }, detail: {} };
+  };
+
+  await processExpressBasic(session, 'Địa chỉ là 29 Cửa Bắc, Hà Nội.', call);
+  assert.equal(gemini2Inputs.length, 1);
+  assert.equal(gemini2Inputs[0].currentDraft.pickup, address);
+  assert.ok(gemini2Inputs[0].history.some((message) => message.content === priorWardRequest));
+  const detailRequirement = gemini2Inputs[0].requirements.pickup[0];
+  assert.match(detailRequirement, /phường\/xã, đơn vị hành chính tương đương/u);
+  assert.match(detailRequirement, /thôn, xóm, ngõ, số nhà kèm tên đường, tòa nhà hoặc địa điểm cụ thể/u);
+  assert.match(detailRequirement, /Không bắt buộc có phường\/xã nếu đã đủ chi tiết/u);
+  assert.match(detailRequirement, /Không tự bịa, không xác minh địa danh/u);
+  assert.equal(session.draft.pickup, address);
+  clearExpressBasicSessionsForTests();
+});
+
+test('GE2 prompt delegates address detail policy to requirements and resets prior clarification against current draft', () => {
+  assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /currentDraft theo requirements/u);
+  assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /không hỏi lại thông tin đã được đáp ứng, kể cả khi history từng yêu cầu/u);
+  assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /không bắt buộc thêm phường\/xã hoặc quận\/huyện/u);
+  assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /Không tự bổ sung hoặc xác minh địa danh/u);
+  assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /không xác định lại tỉnh\/thành phố/u);
+  assert.doesNotMatch(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /Địa chỉ tối thiểu đến phường\/xã/u);
 });
 
 test('information accumulates across turns and items need valid weight or full dimensions', async () => {
@@ -102,8 +142,8 @@ test('information accumulates across turns and items need valid weight or full d
   assert.equal(result.deliveryTransition, undefined);
   assert.equal(result.validation?.status, 'NEED_CLARIFICATION');
   assert.ok(result.validation?.rejected.some((issue) => issue.code === 'CARGO_DETAILS_REQUIRED'));
-  assert.equal(calls1.length, 3); // Gemini 1, address detail validation, Gemini 2.
-  assert.equal(calls2.length, 3); // Gemini 1, destination detail validation, Gemini 2.
+  assert.equal(calls1.length, 2); // Gemini 1 and GE2.
+  assert.equal(calls2.length, 2); // Gemini 1 and GE2.
 
   session.draft.items[0].weight = 1.5;
   session.draft.items[0].weightUnit = 'kg';
@@ -202,7 +242,7 @@ test('active collection resolves a Google Maps pickup through Vietmap before cre
     const calls: string[] = [];
     const result = await processExpressBasic(session, 'Đây là địa chỉ lấy hàng: ' + shortLink, model(analysis({ pickup: shortLink }), '', calls));
 
-    assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, ADDRESS_DETAIL_VALIDATOR_SYSTEM]);
+    assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
     assert.equal(mapsCalls, 1);
     assert.equal(vietmapCalls, 1);
     const expectedPickup = `${shortLink} (Nhà văn hoá Tổ Dân Phố Tự Lập, Phường An Dương, Thành phố Hải Phòng)`;

@@ -39,6 +39,19 @@ export const EXPRESS_BASIC_GEMINI_2_5_SCHEMA = {
 } satisfies Record<string, unknown>;
 
 export const EXPRESS_BASIC_GEMINI_2_SCHEMA = { type: Type.OBJECT, required: ['reply'], properties: { reply: { type: Type.STRING } } } satisfies Record<string, unknown>;
+export type ExpressBasicCollectionAddressField = 'pickup' | 'destination';
+
+export function createExpressBasicGemini2CollectionSchema(requestedFields: readonly ExpressBasicCollectionAddressField[]) {
+  const properties = Object.fromEntries(requestedFields.map((field) => [field, { type: Type.BOOLEAN }]));
+  return {
+    type: Type.OBJECT, required: ['reply', 'addressValidation'], properties: {
+      reply: { type: Type.STRING },
+      addressValidation: { type: Type.OBJECT, required: [...requestedFields], properties },
+    },
+  } satisfies Record<string, unknown>;
+}
+
+export const EXPRESS_BASIC_GEMINI_2_COLLECTION_SCHEMA = createExpressBasicGemini2CollectionSchema(['pickup', 'destination']);
 export const EXPRESS_BASIC_GEMINI_4_SCHEMA = EXPRESS_BASIC_GEMINI_2_SCHEMA;
 
 // Compatibility exports for callers/tests that still import the former names.

@@ -16,10 +16,9 @@ import { formsRouter } from '../src/modules/forms/routes';
 import { deliverFormQuoteLocked } from '../src/chatbot/express-basic/delivery';
 import { zaloUserSessions } from '../src/chatbot/conversation/state';
 import { GEMINI_TIME_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/time-validator';
-import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SYSTEM } from '../src/chatbot/express-basic/prompt';
+import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SYSTEM } from '../src/chatbot/express-basic/prompt';
 import { acknowledgeFlowDelivery } from '../src/chatbot/express-basic/flow';
 import { validateExpressDraft } from '../src/chatbot/express-basic/draft';
-import { ADDRESS_DETAIL_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
 
 const fullDraft = (weights: Array<{ weight: number | null; weightUnit: 'kg' | 'g'; quantity?: number; dimensions?: { length: number; width: number; height: number } | null }>) => ({
   pickup: '293 phố Vọng, Phường Đồng Tâm, Quận Hai Bà Trưng, Hà Nội',
@@ -165,11 +164,9 @@ test('multi-turn collection accumulates data then sends one summary and locks th
     { text: 'Lấy vào sáng mai.', fields: { deliveryTime: 'Sáng mai' } },
   ];
   for (const [index, turn] of turns.entries()) {
-    const call: ModelCall = async (system) => system === ADDRESS_DETAIL_VALIDATOR_SYSTEM
-      ? { value: { detailSufficient: true, detailRequirement: '' }, detail: {} }
-      : system === EXPRESS_BASIC_GEMINI_1_SYSTEM
-        ? { value: analysis('PROVIDE_INFO', '', { ...turn.fields } as any), detail: {} }
-        : { value: { reply: 'Em đã ghi nhận, anh/chị cho em xin phần thông tin còn thiếu ạ.' }, detail: {} };
+    const call: ModelCall = async (system, input) => system === EXPRESS_BASIC_GEMINI_1_SYSTEM
+      ? { value: analysis('PROVIDE_INFO', '', { ...turn.fields } as any), detail: {} }
+      : { value: { reply: 'Em đã ghi nhận, anh/chị cho em xin phần thông tin còn thiếu ạ.', addressValidation: Object.fromEntries(Object.keys((input as any)?.requirements || {}).map((field) => [field, true])) }, detail: {} };
     const result = await processExpressBasic(session, turn.text, call);
     assert.equal(session.quoteHistory.length, 0);
     assert.equal(result.quoteVersion, undefined);
@@ -237,7 +234,6 @@ test('active collection does not pass stale quote data or invoke pricing for an 
   let calls = 0;
   const call: ModelCall = async (system, input) => {
     calls++;
-    if (system === ADDRESS_DETAIL_VALIDATOR_SYSTEM) return { value: { detailSufficient: true, detailRequirement: '' }, detail: {} };
     extractionInput = input;
     return { value: analysis('PROVIDE_INFO', ''), detail: {} };
   };
@@ -416,7 +412,7 @@ test('Gemini 2 receives quote history only when backend needs a customer-facing 
   session.draft.deliveryTime = '';
   const call: ModelCall = async (system, input) => {
     if (system === EXPRESS_BASIC_GEMINI_1_SYSTEM) return { value: analysis('INQUIRY', ''), detail: {} };
-    if (system !== EXPRESS_BASIC_GEMINI_2_SYSTEM) return { value: { valid: true, reply: 'Thời gian hợp lệ.' }, detail: {} };
+    if (system !== EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM) return { value: { valid: true, reply: 'Thời gian hợp lệ.' }, detail: {} };
     const context = input as any;
     assert.equal(context.quoteHistory.length, 7);
     assert.deepEqual(context.quoteHistory.map((quote: any) => quote.quoteNumber), [1, 2, 3, 4, 5, 6, 7]);
@@ -479,9 +475,9 @@ test('complete shipping collection sends one summary and waits for outbound ackn
   const session = getOrCreateSession('quote-no-gemini-phase2');
   const fields = fullDraft([{ weight: 1, weightUnit: 'kg' }]);
   let calls = 0;
-  const call: ModelCall = async (system) => {
+  const call: ModelCall = async (system, input) => {
     calls++;
-    if (system === ADDRESS_DETAIL_VALIDATOR_SYSTEM) return { value: { detailSufficient: true, detailRequirement: '' }, detail: {} };
+    if (system === EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM) return { value: { reply: '', addressValidation: Object.fromEntries(Object.keys((input as any)?.requirements || {}).map((field) => [field, true])) }, detail: {} };
     return { value: analysis('PROVIDE_INFO', '', { pickup: fields.pickup, destination: fields.destination, deliveryTime: fields.deliveryTime, items: fields.items.map((cargo, index) => ({ operationId: `add-${index}`, operation: 'ADD', id: null, name: cargo.name, quantity: 1, weight: cargo.weight, weightUnit: cargo.weightUnit, dimensions: cargo.dimensions })), senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null }), detail: {} };
   };
   const response = await processExpressBasic(session, 'Gửi 1kg hồ sơ từ Hà Nội đến Hải Phòng chiều mai', call);
@@ -492,7 +488,7 @@ test('complete shipping collection sends one summary and waits for outbound ackn
   assert.equal(response.deliveryTransition?.type, 'SUMMARY');
   assert.match(response.reply, /Địa chỉ lấy hàng/u);
   assert.equal(session.status, 'ACTIVE', 'the session closes only after the summary is delivered');
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
   acknowledgeFlowDelivery(session, response.deliveryTransition);
   assert.equal(session.status, 'CLOSED');
   assert.equal(session.flow?.stage, 'COMPLETED');

@@ -105,8 +105,8 @@ function mapAddressState(
 }
 
 /**
- * Resolve province for Maps and text addresses, then validate detail for text.
- * Maps URLs retain their existing Vietmap and province-resolution path.
+ * Resolve province for Maps and text addresses. The active collection may defer
+ * text detail validation to GE2; Maps keeps its existing Vietmap resolution path.
  */
 export async function resolveExpressBasicAddress(
   currentDraft: ExpressFormInput,
@@ -116,6 +116,7 @@ export async function resolveExpressBasicAddress(
   modelCall?: ModelCall,
   shouldContinue?: () => Promise<boolean> | boolean,
   history: ProvinceConversationMessage[] = [],
+  options: { deferTextDetailValidation?: boolean } = {},
 ): Promise<ExpressAddressResolution> {
   const started = Date.now();
   const value = rawAddress.trim();
@@ -314,7 +315,30 @@ export async function resolveExpressBasicAddress(
       if (city) resolutionSource = 'GOOGLE_MAPS_LOCAL_DATA';
     }
 
-    if (inputType === 'TEXT') {
+    if (inputType === 'TEXT' && options.deferTextDetailValidation) {
+      const unchangedValidAddress = currentDraft[field].trim() === value
+        && previousResolution?.rawAddress.trim() === value
+        && previousResolution.detailValidation?.status === 'VALID'
+        && previousResolution.detailValidation.address === value;
+      if (unchangedValidAddress && previousResolution) {
+        city = previousResolution.city || city;
+        detailValidation = structuredClone(previousResolution.detailValidation);
+        resolutionSource = previousResolution.source || resolutionSource;
+      } else if (!city && modelCall) {
+        geminiCalls = 1;
+        const extracted = await extractProvinceWithGemini({ address: value, history }, modelCall);
+        tokenUsage = extracted.tokenUsage;
+        const extractedCity = extracted.output?.city ?? null;
+        city = verifyProvinceName(extractedCity);
+        resolutionSource = city ? 'GEMINI_PROVINCE' : 'UNRESOLVED';
+        traceSteps.push({
+          node: 'province_extraction', status: city ? 'ok' : 'info',
+          reason: extracted.errorCode ? 'PROVINCE_EXTRACTION_FAILED' : city ? 'PROVINCE_EXTRACTED_AND_VERIFIED' : 'PROVINCE_NOT_VERIFIED',
+          elapsedMs: extracted.elapsedMs,
+          detail: safeDetail({ field, address: value, extractedCity, verifiedCity: city, errorCode: extracted.errorCode, rawOutput: extracted.rawOutput, tokenUsage }),
+        });
+      }
+    } else if (inputType === 'TEXT') {
       const existingAddress = currentDraft[field].trim();
       const addsKnownCity = Boolean(city && existingAddress && value.replace(/\s+/gu, ' ').trim().toLocaleLowerCase('vi-VN') === city.replace(/\s+/gu, ' ').trim().toLocaleLowerCase('vi-VN') && !resolveProvinceFromAddress(existingAddress).city);
       const addressForDetail = addsKnownCity ? `${existingAddress}, ${city}` : value;

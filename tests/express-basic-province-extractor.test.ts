@@ -10,7 +10,7 @@ import {
   verifyProvinceName,
 } from '../src/chatbot/express-basic/info/province-extractor';
 import { processExpressBasic } from '../src/chatbot/express-basic/service';
-import { EXPRESS_BASIC_FINAL_SYSTEM, EXPRESS_BASIC_SYSTEM } from '../src/chatbot/express-basic/prompt';
+import { EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, EXPRESS_BASIC_SYSTEM } from '../src/chatbot/express-basic/prompt';
 import { clearExpressBasicSessionsForTests, getOrCreateSession } from '../src/chatbot/express-basic/session';
 import type { ExpressBasicAnalysis, ExpressBasicSession } from '../src/chatbot/express-basic/types';
 import type { ModelCall } from '../src/chatbot/services/gemini-client';
@@ -162,6 +162,30 @@ test('pickup and destination text use separate combined validators, including Fo
   assert.equal(calls, 3);
 });
 
+test('collection resolver uses Rule-based city first and province-only Gemini fallback without checking detail', async () => {
+  let calls = 0;
+  const direct = await resolveExpressBasicAddress(createEmptyDraft(), 'pickup', '293 phố Vọng, Hà Nội', 'CHAT', async () => {
+    calls++;
+    throw new Error('Rule-based city must not invoke Gemini');
+  }, undefined, [], { deferTextDetailValidation: true });
+  assert.equal(direct.state.city, 'Hà Nội');
+  assert.equal(direct.state.detailValidation, undefined);
+  assert.equal(direct.geminiCalls, 0);
+  assert.equal(calls, 0);
+
+  const fallback = await resolveExpressBasicAddress(createEmptyDraft(), 'destination', 'Ngõ 126 Khuất Duy Tiến', 'CHAT', async (system, input, schema) => {
+    calls++;
+    assert.equal(system, PROVINCE_EXTRACTION_SYSTEM);
+    assert.deepEqual(input, { address: 'Ngõ 126 Khuất Duy Tiến', history: [] });
+    assert.deepEqual(schema, PROVINCE_EXTRACTION_SCHEMA);
+    return { value: { city: 'hai phong' }, detail: {} };
+  }, undefined, [], { deferTextDetailValidation: true });
+  assert.equal(fallback.state.city, 'Hải Phòng');
+  assert.equal(fallback.state.detailValidation, undefined);
+  assert.equal(fallback.geminiCalls, 1);
+  assert.equal(calls, 1);
+});
+
 test('province fallback null, invalid output, and timeout keep address and do not throw', async t => {
   const cases: Array<[string, ModelCall]> = [
     ['null city', async () => ({ value: { city: null, detailSufficient: true, detailRequirement: '' }, detail: {} })],
@@ -184,7 +208,7 @@ test('province fallback null, invalid output, and timeout keep address and do no
   }
 });
 
-test('active collection validates new plain-text addresses and reuses validated draft state', async () => {
+test('active collection sends detail requirements to GE2 and reuses the other address validation', async () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('province-service-test');
   session.draft = {
@@ -196,44 +220,37 @@ test('active collection validates new plain-text addresses and reuses validated 
       destination: {
         rawAddress: '293 phố Vọng, Hà Nội', normalizedAddress: '293 phố Vọng, Hà Nội', city: 'Hà Nội',
         status: 'RESOLVED', source: 'EXPLICIT_PROVINCE',
+        detailValidation: { status: 'VALID', requirement: '', address: '293 phố Vọng, Hà Nội' },
       },
     },
   };
-  session.history = [
-    ...Array.from({ length: 10 }, (_, index) => ({ role: index % 2 ? 'model' as const : 'user' as const, content: `old-${index}` })),
-    { role: 'user', content: 'Địa chỉ lấy hàng ở Đà Nẵng, Ngô Quyền, Hải Phòng' },
-  ];
+  session.history = Array.from({ length: 10 }, (_, index) => ({ role: index % 2 ? 'model' as const : 'user' as const, content: `old-${index}` }));
   let calls = 0;
-  let extractionInput: any;
-  let validatorInput: any;
+  let finalInput: any;
   const incomingPickup = 'Đà Nẵng, Ngô Quyền, Hải Phòng';
   const model: ModelCall = async (system, input) => {
     calls++;
-    if (system === ADDRESS_DETAIL_VALIDATOR_SYSTEM) return { value: { detailSufficient: true, detailRequirement: '' }, detail: {} };
-    if (system === ADDRESS_COMBINED_VALIDATOR_SYSTEM) { validatorInput = input; return { value: { city: 'Hải Phòng', detailSufficient: true, detailRequirement: '' }, detail: {} }; }
-    if (system === EXPRESS_BASIC_SYSTEM) {
-      extractionInput = input;
-      return { value: {
-        fields: { pickup: incomingPickup, destination: null, items: null, deliveryTime: null, notes: null },
-        unresolvedFields: [], spamAssessment: { isSpam: false, reason: 'normal' },
-      }, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
-    }
-    assert.fail(`Unexpected additional Gemini call: ${system}`);
+    if (system === EXPRESS_BASIC_SYSTEM) return { value: {
+      fields: { pickup: incomingPickup, destination: null, items: null, deliveryTime: null, notes: null },
+      unresolvedFields: [], spamAssessment: { isSpam: false, reason: 'normal' },
+    }, detail: {} };
+    if (system === PROVINCE_EXTRACTION_SYSTEM) return { value: { city: 'Hải Phòng' }, detail: {} };
+    assert.equal(system, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM);
+    finalInput = input;
+    return { value: { reply: 'Em đã ghi nhận.', addressValidation: { pickup: true } }, detail: {} };
   };
 
   const result = await processExpressBasic(session, 'Địa chỉ lấy hàng ở Đà Nẵng, Ngô Quyền, Hải Phòng', model, { channel: 'WEB_TEST' });
   assert.equal(calls, 3);
-  assert.equal(extractionInput.history.length, 7);
-  assert.deepEqual(validatorInput.history, [
-    { role: 'model', content: 'old-7' },
-    { role: 'user', content: 'old-8' },
-    { role: 'model', content: 'old-9' },
-  ]);
-  assert.doesNotMatch(JSON.stringify(validatorInput.history), /Địa chỉ lấy hàng ở Đà Nẵng/u);
+  assert.ok(finalInput.requirements.pickup);
+  assert.equal(finalInput.requirements.destination, undefined);
+  assert.equal(finalInput.requirements.pickup.length, 1);
+  assert.equal(finalInput.currentDraft.pickup, incomingPickup);
+  assert.equal(finalInput.currentDraft.addressResolution, undefined);
   assert.equal(result.draft.pickup, incomingPickup);
   assert.equal(result.draft.destination, '293 phố Vọng, Hà Nội');
-  assert.equal(result.validation?.status, 'VALID');
+  assert.equal(result.draft.addressResolution?.pickup?.detailValidation?.status, 'VALID');
+  assert.equal(result.draft.addressResolution?.destination?.detailValidation?.status, 'VALID');
   assert.equal(result.deliveryTransition?.type, 'SUMMARY');
-  assert.ok(result.aiTrace?.steps.some((step) => step.node === 'address_gemini_validation'));
   clearExpressBasicSessionsForTests();
 });

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveProvinceFromAddress } from '../src/shared/data/vnAdministrative';
 import { processExpressBasic } from '../src/chatbot/express-basic/service';
-import { EXPRESS_BASIC_FINAL_SYSTEM, EXPRESS_BASIC_SYSTEM } from '../src/chatbot/express-basic/prompt';
+import { EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, EXPRESS_BASIC_SYSTEM } from '../src/chatbot/express-basic/prompt';
 import { GEMINI_TIME_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/time-validator';
-import { ADDRESS_COMBINED_VALIDATOR_SYSTEM } from '../src/chatbot/express-basic/info/address-validator';
+import { PROVINCE_EXTRACTION_SYSTEM } from '../src/chatbot/express-basic/info/province-extractor';
 import { clearExpressBasicSessionsForTests, getOrCreateSession } from '../src/chatbot/express-basic/session';
 import type { ExpressBasicAnalysis } from '../src/chatbot/express-basic/types';
 import type { ModelCall } from '../src/chatbot/services/gemini-client';
@@ -41,7 +41,7 @@ test('Rule Base matches short aliases case-insensitively and respects word bound
   }
 });
 
-test('active Express Basic collection preserves addresses and summarizes without legacy province or pricing calls', async () => {
+test('active Express Basic collection uses verified province fallback and summarizes without pricing calls', async () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('province-alias-integration');
   const pickup = '17 Đà Nẵng, Ngô Quyền, Hải Phòng';
@@ -61,16 +61,18 @@ test('active Express Basic collection preserves addresses and summarizes without
   const calls: string[] = [];
   const model: ModelCall = async (system, input) => {
     calls.push(system);
-    if (system === ADDRESS_COMBINED_VALIDATOR_SYSTEM) {
+    if (system === EXPRESS_BASIC_SYSTEM) return { value: shipping, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
+    if (system === PROVINCE_EXTRACTION_SYSTEM) {
       const address = (input as { address: string }).address;
-      return { value: { city: address.includes('Ngô Quyền') ? 'Hải Phòng' : 'Hà Nội', detailSufficient: true, detailRequirement: '' }, detail: {} };
+      return { value: { city: address.includes('Ngô Quyền') ? 'Hải Phòng' : 'Hà Nội' }, detail: {} };
     }
-    assert.equal(system, EXPRESS_BASIC_SYSTEM);
-    return { value: shipping, detail: { metadata: { promptTokenCount: 2, totalTokenCount: 2 } } };
+    assert.equal(system, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM);
+    const requirements = (input as any).requirements;
+    return { value: { reply: '', addressValidation: Object.fromEntries(Object.keys(requirements).map((field) => [field, true])) }, detail: {} };
   };
 
   const result = await processExpressBasic(session, customerMessage, model, { channel: 'WEB_TEST' });
-  assert.deepEqual(calls, [EXPRESS_BASIC_SYSTEM, ADDRESS_COMBINED_VALIDATOR_SYSTEM, ADDRESS_COMBINED_VALIDATOR_SYSTEM]);
+  assert.deepEqual(calls, [EXPRESS_BASIC_SYSTEM, PROVINCE_EXTRACTION_SYSTEM, PROVINCE_EXTRACTION_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
   assert.equal(result.draft.pickup, pickup);
   assert.equal(result.draft.destination, destination);
   assert.equal(result.validation?.status, 'VALID');
@@ -79,5 +81,6 @@ test('active Express Basic collection preserves addresses and summarizes without
   assert.equal(result.deliveryTransition?.type, 'SUMMARY');
   assert.match(result.reply, /17 Đà Nẵng, Ngô Quyền, Hải Phòng/u);
   assert.match(result.reply, /23 Nam Định, Hai Bà Trưng, HN/u);
-  assert.ok(!result.aiTrace?.steps.some((step) => step.node === 'province_extraction' || step.node === 'pricing_calculation'));
+  assert.equal(result.aiTrace?.steps.filter((step) => step.node === 'province_extraction').length, 2);
+  assert.ok(!result.aiTrace?.steps.some((step) => step.node === 'pricing_calculation'));
 });

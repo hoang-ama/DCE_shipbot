@@ -5,13 +5,13 @@ import { cleanPhoneNumber, isNotValidAddress, isValidVNPhone } from '../extracti
 import type { AITrace, AITraceStep } from '../../shared/types';
 import type { FormValidationIssue, FormValidationResult } from '../../modules/forms/express/types';
 import type { ExpressBasicAnalysis, ExpressBasicResponse, ExpressBasicSession, ExpressBasicDraft, ExpressContactAnalysis, ExpressShippingAnalysis } from './types';
-import { EXPRESS_BASIC_GEMINI_1_SCHEMA, EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_5_SCHEMA, EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_2_SCHEMA, EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_3_SCHEMA, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SCHEMA, EXPRESS_BASIC_GEMINI_4_SYSTEM, getExpressBasicBusinessKnowledge } from './prompt';
+import { EXPRESS_BASIC_GEMINI_1_SCHEMA, EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_5_SCHEMA, EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SCHEMA, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, createExpressBasicGemini2CollectionSchema, EXPRESS_BASIC_GEMINI_2_SCHEMA, EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_3_SCHEMA, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SCHEMA, EXPRESS_BASIC_GEMINI_4_SYSTEM, getExpressBasicBusinessKnowledge } from './prompt';
 import { EXPRESS_REPLIES } from './rules';
 import { invalidateFormToken } from './session';
 import { sendExpressBasicOpsNotification, type OpsMessageSender } from './ops-notification';
 import { createEmptyDraft, clearResolvedPendingUpdateIssues, isCompletenessBlockingIssue, rememberPendingUpdateIssues, updateDraft, validateExpressBasicItems } from './draft';
 import { resolveExpressBasicAddress } from './info/address';
-import { validateContactAnalysis, validateFinalResponse, validateShippingAnalysis, validateShippingConfirmation, type IgnoredGeminiField } from './validator';
+import { validateCollectionFinalResponse, validateContactAnalysis, validateFinalResponse, validateShippingAnalysis, validateShippingConfirmation, type IgnoredGeminiField } from './validator';
 import { formatVietnamCurrentDateTime, GEMINI_TIME_VALIDATOR_TIMEZONE, validateDeliveryTime } from './time-validator';
 import { buildGeminiQuoteContext, getCurrentValidation, getValidCurrentQuote, isPriceInquiry, maybeGenerateQuote, toPublicQuote } from './pricing/service';
 import type { QuoteRecord } from './pricing/types';
@@ -388,13 +388,17 @@ async function processExpressBasicCollection(
   const recordGeminiTrace = (
     node: string, component: string, prompt: string, schema: unknown, input: unknown,
     result: { value: unknown; detail: Record<string, unknown> }, parsed: unknown, elapsedMs: number,
-  ) => steps.push({
-    node, status: 'ok', reason: `${component}_COMPLETED`, elapsedMs,
-    detail: traceDetail({ component, input, systemPrompt: prompt, jsonSchema: schema,
-      rawOutput: result.detail?.rawOutput ?? JSON.stringify(result.value), parsedOutput: parsed,
-      requestConfig: { model: chatbotAI.gemini.model, thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: chatbotAI.gemini.timeoutMs },
-      tokenUsage: result.detail?.metadata || null, elapsedMs }, privateValues) as Record<string, unknown>,
-  });
+  ): AITraceStep => {
+    const traceStep: AITraceStep = {
+      node, status: 'ok', reason: `${component}_COMPLETED`, elapsedMs,
+      detail: traceDetail({ component, input, systemPrompt: prompt, jsonSchema: schema,
+        rawOutput: result.detail?.rawOutput ?? JSON.stringify(result.value), parsedOutput: parsed,
+        requestConfig: { model: chatbotAI.gemini.model, thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: chatbotAI.gemini.timeoutMs },
+        tokenUsage: result.detail?.metadata || null, elapsedMs }, privateValues) as Record<string, unknown>,
+    };
+    steps.push(traceStep);
+    return traceStep;
+  };
   const finish = (
     reply: string, validation: FormValidationResult, replySource: NonNullable<AITrace['replySource']>,
     source: AITrace['source'], intent: ExpressBasicResponse['intent'], transition?: ExpressBasicResponse['deliveryTransition'], reason = 'SHIPPING_COLLECTION_RESPONSE',
@@ -472,6 +476,7 @@ async function processExpressBasicCollection(
         mapsProvinceModelCall,
         async () => { await checkContinue(`ADDRESS_VALIDATION_${field.toUpperCase()}`); return true; },
         history,
+        { deferTextDetailValidation: true },
       );
       await checkContinue(`AFTER_ADDRESS_VALIDATION_${field.toUpperCase()}`);
       steps.push(...resolution.traceSteps);
@@ -516,22 +521,89 @@ async function processExpressBasicCollection(
     }
 
     await checkContinue('BEFORE_GEMINI_2');
+    const requirements: Partial<Record<'pickup' | 'destination', string[]>> = {};
+    const detailRule = 'Địa chỉ đủ chi tiết nếu có phường/xã, đơn vị hành chính tương đương hoặc thông tin cụ thể hơn như thôn, xóm, ngõ, số nhà kèm tên đường, tòa nhà hoặc địa điểm cụ thể. Không bắt buộc có phường/xã nếu đã đủ chi tiết. Không tự bịa, không xác minh địa danh.';
+    for (const field of ADDRESS_FIELDS) {
+      const address = session.draft[field].trim();
+      const state = session.draft.addressResolution?.[field];
+      const isTextAddress = Boolean(address) && !extractGoogleMapsUrl(address)
+        && !/^(?:loc:)?\s*-?\d{1,2}\.\d{3,8}\s*,\s*-?\d{1,3}\.\d{3,8}\s*$/iu.test(address);
+      const alreadyValid = state?.rawAddress.trim() === address
+        && state.detailValidation?.address === address
+        && state.detailValidation.status === 'VALID';
+      if (!isTextAddress || alreadyValid) continue;
+      const fieldRequirements = [detailRule];
+      if (!state?.city) fieldRequirements.push('Chưa xác định được tỉnh/thành phố.');
+      const addressErrors = [
+        ...(state?.issue ? [state.issue] : []),
+        ...(session.pendingUpdateIssues || []).filter((issue) => issue.field === field),
+      ];
+      for (const issue of addressErrors) {
+        if (issue.code === 'ADDRESS_VALIDATION_REQUIRED' || issue.code === 'ADDRESS_DETAIL_REQUIRED' || issue.code === 'PROVINCE_REQUIRED') continue;
+        if (issue.message.trim() && !fieldRequirements.includes(issue.message.trim())) fieldRequirements.push(issue.message.trim());
+      }
+      requirements[field] = fieldRequirements;
+    }
+    const requestedAddressFields = ADDRESS_FIELDS.filter((field) => requirements[field]);
+    const currentDraftForGemini = structuredClone(session.draft);
+    delete currentDraftForGemini.addressResolution;
     const finalInput = {
       message, history, businessKnowledge: getExpressBasicBusinessKnowledge(),
-      currentDraft: session.draft, acceptedFields: update.acceptedFields,
-      rejectedFields: validation.rejected, missingFields: validation.rejected.map((issue) => issue.field),
-      shippingComplete: false,
+      currentDraft: currentDraftForGemini, acceptedFields: update.acceptedFields,
+      rejectedFields: validation.rejected.filter((issue) => !requestedAddressFields.includes(issue.field as 'pickup' | 'destination')),
+      missingFields: validation.rejected.filter((issue) => !requestedAddressFields.includes(issue.field as 'pickup' | 'destination')).map((issue) => issue.field),
+      requirements, shippingComplete: false,
     };
     const finalStarted = Date.now();
-    const finalCall = await call(EXPRESS_BASIC_GEMINI_2_SYSTEM, finalInput, EXPRESS_BASIC_GEMINI_2_SCHEMA, ThinkingLevel.MINIMAL);
+    const collectionSchema = createExpressBasicGemini2CollectionSchema(requestedAddressFields);
+    const finalCall = await call(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, finalInput, collectionSchema, ThinkingLevel.MINIMAL);
     await checkContinue('AFTER_GEMINI_2');
     addUsageFrom(finalCall.detail);
-    const final = validateFinalResponse(finalCall.value);
-    recordGeminiTrace('gemini_2_clarification', 'GEMINI_2', EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_2_SCHEMA, finalInput, finalCall, final, Date.now() - finalStarted);
+    const gemini2Trace = recordGeminiTrace(
+      'gemini_2_clarification', 'GEMINI_2', EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM,
+      collectionSchema, finalInput, finalCall, { validationPending: true }, Date.now() - finalStarted,
+    );
+    let final: ReturnType<typeof validateCollectionFinalResponse>;
+    try {
+      final = validateCollectionFinalResponse(finalCall.value, requestedAddressFields);
+      gemini2Trace.reason = 'GEMINI_2_COMPLETED';
+      gemini2Trace.detail = traceDetail({ ...(gemini2Trace.detail || {}), parsedOutput: final }, privateValues) as Record<string, unknown>;
+    } catch (error) {
+      gemini2Trace.status = 'error';
+      gemini2Trace.reason = 'GEMINI_2_ADDRESS_VALIDATION_FAILED';
+      gemini2Trace.detail = traceDetail({ ...(gemini2Trace.detail || {}), validationError: error instanceof Error ? error.message : String(error) }, privateValues) as Record<string, unknown>;
+      throw error;
+    }
+    const detailRequirement = 'Bổ sung phường/xã hoặc địa danh cụ thể hơn.';
+    for (const field of requestedAddressFields) {
+      const state = session.draft.addressResolution?.[field];
+      const address = session.draft[field].trim();
+      const detailSufficient = final.addressValidation[field]!;
+      if (!state || state.rawAddress.trim() !== address) continue;
+      const detailValidation = {
+        status: detailSufficient ? 'VALID' as const : 'NEEDS_CLARIFICATION' as const,
+        requirement: detailSufficient ? '' : detailRequirement,
+        address,
+      };
+      if (JSON.stringify(state.detailValidation) !== JSON.stringify(detailValidation)) {
+        state.detailValidation = detailValidation;
+        session.draftVersion += 1;
+      }
+    }
+    const postGeminiValidation = validateShippingCollectionDraft(session.draft, session.pendingUpdateIssues);
+    if (postGeminiValidation.status === 'VALID' && postGeminiValidation.rejected.length === 0) {
+      const summary = formatShippingSummary(session.draft);
+      currentFlow.stage = 'SUMMARY_PENDING';
+      session.lastValidation = postGeminiValidation;
+      steps.push({ node: 'shipping_collection_completeness', status: 'ok', reason: 'SHIPPING_COLLECTION_COMPLETE_AFTER_ADDRESS_VALIDATION', detail: { requiredFields: ['pickup', 'destination', 'items', 'deliveryTime'], missingFields: [] } });
+      steps.push({ node: 'express_summary_prepared', status: 'ok', reason: 'SUMMARY_AWAITING_OUTBOUND_ACK', detail: { draftVersion: session.draftVersion } });
+      steps.push({ node: 'rule_base_reply', status: 'ok', reason: 'FIXED_SHIPPING_SUMMARY', detail: { replySource: 'RULE_BASE', includesQuote: false } });
+      return finish(summary, postGeminiValidation, 'RULE_BASE', 'rule', 'PROVIDE_INFO', { type: 'SUMMARY', draftVersion: session.draftVersion }, 'SUMMARY_PENDING');
+    }
     const reply = final.reply || EXPRESS_REPLIES.informationRejected;
     steps.push({ node: 'rule_base_reply', status: final.reply ? 'info' : 'ok', reason: final.reply ? 'GEMINI_2_CLARIFICATION' : 'FIXED_CLARIFICATION_FALLBACK', detail: { replySource: final.reply ? 'GEMINI' : 'RULE_BASE' } });
-    session.lastValidation = validation;
-    return finish(reply, validation, final.reply ? 'GEMINI' : 'RULE_BASE', final.reply ? 'gemini' : 'rule', 'PROVIDE_INFO', undefined, 'COLLECTION_CLARIFICATION');
+    session.lastValidation = postGeminiValidation;
+    return finish(reply, postGeminiValidation, final.reply ? 'GEMINI' : 'RULE_BASE', final.reply ? 'gemini' : 'rule', 'PROVIDE_INFO', undefined, 'COLLECTION_CLARIFICATION');
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('EXPRESS_BASIC_SUPERSEDED')) {
       steps.push({ node: 'express_basic_generation', status: 'skip', reason: 'HUMAN_HANDOVER_SUPERSEDED' });

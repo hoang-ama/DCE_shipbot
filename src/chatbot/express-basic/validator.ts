@@ -277,3 +277,22 @@ export function validateShippingConfirmation(value: unknown): { decision: Shippi
   if (!isRecord(value) || !['CONFIRMED', 'EDIT_REQUESTED', 'UNCLEAR'].includes(String(value.decision))) return { decision: 'UNCLEAR' };
   return { decision: value.decision as ShippingConfirmationDecision };
 }
+
+
+export type CollectionAddressValidation = Partial<Record<'pickup' | 'destination', boolean>>;
+
+export function validateCollectionFinalResponse(value: unknown, requestedFields: Array<'pickup' | 'destination'>): { reply: string; addressValidation: CollectionAddressValidation } {
+  if (!isRecord(value) || typeof value.reply !== 'string' || value.reply.length > 2_000 || !isRecord(value.addressValidation)) {
+    throw new Error('EXPRESS_BASIC_INVALID_COLLECTION_FINAL_RESPONSE');
+  }
+  if (Object.keys(value.addressValidation).some((field) => !requestedFields.includes(field as 'pickup' | 'destination'))) {
+    throw new Error('EXPRESS_BASIC_INVALID_ADDRESS_VALIDATION:UNREQUESTED_FIELD');
+  }
+  const addressValidation: CollectionAddressValidation = {};
+  for (const field of requestedFields) {
+    const result = value.addressValidation[field];
+    if (typeof result !== 'boolean') throw new Error(`EXPRESS_BASIC_INVALID_ADDRESS_VALIDATION:${field}`);
+    addressValidation[field] = result;
+  }
+  return { reply: value.reply.trim(), addressValidation };
+}

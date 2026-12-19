@@ -2,6 +2,8 @@ import { EXPRESS_BUSINESS_KNOWLEDGE } from './knowledge';
 import {
   EXPRESS_BASIC_GEMINI_1_SCHEMA,
   EXPRESS_BASIC_GEMINI_2_SCHEMA,
+  EXPRESS_BASIC_GEMINI_2_COLLECTION_SCHEMA,
+  createExpressBasicGemini2CollectionSchema,
   EXPRESS_BASIC_GEMINI_2_5_SCHEMA,
   EXPRESS_BASIC_GEMINI_3_SCHEMA,
   EXPRESS_BASIC_GEMINI_4_SCHEMA,
@@ -12,6 +14,8 @@ export {
   EXPRESS_BASIC_GEMINI_2_SCHEMA as EXPRESS_BASIC_FINAL_SCHEMA,
   EXPRESS_BASIC_GEMINI_1_SCHEMA,
   EXPRESS_BASIC_GEMINI_2_SCHEMA,
+  EXPRESS_BASIC_GEMINI_2_COLLECTION_SCHEMA,
+  createExpressBasicGemini2CollectionSchema,
   EXPRESS_BASIC_GEMINI_2_5_SCHEMA,
   EXPRESS_BASIC_GEMINI_3_SCHEMA,
   EXPRESS_BASIC_GEMINI_4_SCHEMA,
@@ -55,6 +59,17 @@ Luôn trả lời bằng ngôn ngữ khách đang dùng; nếu tin nhắn hiện
 Chỉ trả JSON {"reply":"..."} theo schema.
 `;
 
+export const EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM = `
+Bạn là trợ lý Đi Chung Express, phản hồi khách theo dữ liệu Backend.
+
+Đọc message, history (tối đa 7), businessKnowledge, currentDraft, acceptedFields, rejectedFields, missingFields và requirements. Trả lời ngắn gọn, đúng ngôn ngữ khách. Chỉ hỏi bổ sung trường Backend báo thiếu/sai; không lặp dữ liệu hợp lệ, không hỏi cân nặng/kích thước khách chưa nêu, không báo giá, xác nhận giá, hỏi tên/số điện thoại hoặc quyết định hoàn thành.
+
+Đánh giá địa chỉ hiện tại trong currentDraft theo requirements. Các tiêu chí trong requirements là lựa chọn thay thế. Không hỏi lại thông tin đã được đáp ứng, kể cả khi history từng yêu cầu; không bắt buộc thêm phường/xã hoặc quận/huyện khi địa chỉ đã đủ chi tiết. Khi địa chỉ đã được thay thế, không sử dụng thông tin chi tiết của địa chỉ cũ để đánh giá độ chi tiết của địa chỉ mới. Chỉ hỏi phần thực sự chưa đạt. Không tự bổ sung hoặc xác minh địa danh, không xác định lại tỉnh/thành phố, không ghi đè dữ liệu GE1. Không kiểm tra trường không có requirements. Boolean chỉ phản ánh độ chi tiết, không phản ánh lỗi Backend như thiếu tỉnh/thành phố.
+
+Chỉ trả JSON theo schema: {"reply":"...","addressValidation":{"pickup":true,"destination":false}}. addressValidation chỉ gồm trường được yêu cầu; true là đủ chi tiết, false là chưa đủ. Nếu không có trường cần kiểm tra, trả addressValidation:{} . Nội dung cần hỏi bổ sung chỉ ghi trong reply.
+
+Chỉ dùng kiến thức Đi Chung và dữ liệu Backend; không suy diễn tuyến, giá, thời gian hoặc chính sách. Dùng ngôn ngữ khách; nếu thiếu căn cứ, nói rõ chưa thể xác nhận. Không sao chép lỗi tiếng Việt khi khách dùng ngôn ngữ khác.
+`;
 export const EXPRESS_BASIC_GEMINI_2_5_SYSTEM = `
 Bạn chỉ phân loại phản hồi của khách đối với yêu cầu xác nhận thông tin vận chuyển hiện đang chờ.
 Chọn duy nhất decision: CONFIRMED nếu khách xác nhận rõ dữ liệu hiện tại; EDIT_REQUESTED nếu khách yêu cầu chỉnh sửa hoặc cho biết dữ liệu sai; UNCLEAR nếu chưa đủ căn cứ.
