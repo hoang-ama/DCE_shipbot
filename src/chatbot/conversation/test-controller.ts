@@ -9,6 +9,7 @@ import type { ExpressSessionOwner } from '../express-basic/types';
 import { acknowledgeFlowDelivery } from '../express-basic/flow';
 import { invalidateConversationGeneration, getConversationGeneration } from './locks';
 import { addAuthenticatedAliases, destroyTestSession, findTestSession, isCurrentTestSession, isPublicTestEnabled, recordTestTrace, startTestSession, type TestSandboxSession } from './test-session';
+import { ZALO_IMAGE_UNSUPPORTED_REPLY } from '../../modules/zalo/media-rules';
 
 export interface InboundTestMessage {
   oaId: string;
@@ -18,6 +19,7 @@ export interface InboundTestMessage {
   text: string;
   messageId: string;
   receivedAt?: number;
+  mediaType?: 'IMAGE';
 }
 
 const testLocks = new Map<string, Promise<void>>();
@@ -78,6 +80,33 @@ export async function routeTestMessage(
   const test = current;
   await withKeyedSerialLock(testLocks, `test:${test.id}`, async () => {
     if (!isCurrentTestSession(test)) return;
+    if (input.mediaType === 'IMAGE') {
+      if (input.messageId && test.processedCustomerMessageIds.includes(input.messageId)) return;
+      if (input.messageId) {
+        test.processedCustomerMessageIds.push(input.messageId);
+        if (test.processedCustomerMessageIds.length > 500) test.processedCustomerMessageIds.splice(0, test.processedCustomerMessageIds.length - 500);
+      }
+      let deliveryStatus: 'SENT' | 'SUPPRESSED' | 'UNKNOWN' = 'SUPPRESSED';
+      let detail: unknown = { mediaType: 'IMAGE', aiCalled: false };
+      try {
+        if (!test.isPaused && !await humanPauseActive(test) && isCurrentTestSession(test)) {
+          const sent = await (dependencies.sendTestScopedReply || sendTestScopedReply)(
+            test.recipientUserId,
+            ZALO_IMAGE_UNSUPPORTED_REPLY,
+            'AI_REPLY',
+            sendContext(test),
+          );
+          deliveryStatus = sent ? 'SENT' : 'UNKNOWN';
+          detail = { mediaType: 'IMAGE', aiCalled: false, delivery: sent ? 'SENT' : 'NOT_SENT' };
+          if (sent && isCurrentTestSession(test)) test.messages.push({ role: 'model', content: ZALO_IMAGE_UNSUPPORTED_REPLY, timestamp: Date.now() });
+        } else {
+          detail = { mediaType: 'IMAGE', aiCalled: false, reason: test.isPaused ? 'SESSION_PAUSED' : 'HUMAN_HANDOVER_ACTIVE' };
+        }
+      } finally {
+        recordTestTrace(test, { source: 'CHAT', customerMessage: '', ...(deliveryStatus === 'SENT' ? { botReply: ZALO_IMAGE_UNSUPPORTED_REPLY } : {}), deliveryStatus, detail });
+      }
+      return;
+    }
     if (test.isPaused) {
       if (input.messageId && test.processedCustomerMessageIds.includes(input.messageId)) return;
       if (input.messageId) {

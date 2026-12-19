@@ -4,6 +4,7 @@ import { findRegisteredStaffIds } from '../../modules/supplier/supplier-registra
 import { databaseState } from '../../database/connection';
 import { getLinkedZaloIds, linkZaloIds, wasRecentlySentByBot } from '../../modules/zalo/messaging/outbound-tracking';
 import { classifyZaloEvent, normalizeZaloId } from '../../modules/zalo/event-classifier';
+import { ZALO_IMAGE_UNSUPPORTED_REPLY } from '../../modules/zalo/media-rules';
 import { handleOAIntervention } from './handover/service';
 import { clearExpiredHumanPauseForIds, getHumanPauseUntil, HUMAN_PAUSE_MS, setHumanPauseUntil } from './handover/pause';
 import { handleSupplierCommand } from '../../modules/supplier/commands';
@@ -53,7 +54,7 @@ function isDuplicateInboundZaloMessage(userId: string, rawMessageId: unknown): b
 export async function handleZaloConversationEvent(
   payload: any,
   auth: { authenticated?: boolean } = {},
-  dependencies: { processExpressBasic?: typeof processExpressBasic; sendPauseNotice?: typeof sendPauseNotice; quoteWorkflow?: QuoteWorkflowService } = {},
+  dependencies: { processExpressBasic?: typeof processExpressBasic; sendPauseNotice?: typeof sendPauseNotice; sendChatbotReply?: typeof sendChatbotReply; quoteWorkflow?: QuoteWorkflowService } = {},
 ): Promise<void> {
   const quoteWorkflow = dependencies.quoteWorkflow || zaloQuoteWorkflow;
   const inboundReceivedAt = Date.now();
@@ -89,23 +90,32 @@ export async function handleZaloConversationEvent(
 
   const userId = normalizeZaloId(user_id_by_app) || normalizeZaloId(sender?.id) || '';
   const rawUserText = message?.text;
+  const normalizedEventName = typeof event_name === 'string' ? event_name.trim().toLowerCase() : '';
   const isInboundUserEvent = typeof event_name === 'string' && /^user_send_(?:text|image|file|sticker|video|gif|audio|voice)$/i.test(event_name);
+  const isStickerOrGif = normalizedEventName === 'user_send_sticker' || normalizedEventName === 'user_send_gif';
+  const isImageOnly = normalizedEventName === 'user_send_image' && !(typeof rawUserText === 'string' && rawUserText.trim());
   const userText = typeof rawUserText === 'string' && rawUserText.trim()
     ? rawUserText
-    : isInboundUserEvent
+    : isInboundUserEvent && !isImageOnly
       ? '[Khách gửi hình ảnh/tệp đính kèm; hệ thống chưa trích xuất được nội dung]'
-      : undefined;
+      : '';
   const replyToMsgId = message?.reply_to?.msg_id ? String(message.reply_to.msg_id) : undefined;
 
-  if (isInboundUserEvent && userId && userText) {
+  if (isInboundUserEvent && userId && (userText || isImageOnly)) {
     if (isDuplicateInboundZaloMessage(userId, message?.msg_id)) {
       console.info(`[Zalo OA] Ignored duplicate inbound message ${String(message?.msg_id)}`);
       return;
     }
 
+    if (isStickerOrGif) {
+      const mediaLabel = normalizedEventName === 'user_send_sticker' ? 'sticker' : 'GIF';
+      await recordCrmInteraction(userId, 'user', `[Khách gửi ${mediaLabel}]`);
+      return;
+    }
+
     // Test commands and active sandbox messages are routed before any NORMAL
     // 24-hour session, CRM, or alias-linking state is read or mutated.
-    const trimmed = userText.trim();
+    const trimmed = userText?.trim() || '';
     const testCommand = trimmed.toLowerCase();
     const oaId = normalizeZaloId(payload?.oa_id) || normalizeZaloId(recipient?.id);
     const authenticatedAliases = [...new Set([
@@ -121,9 +131,10 @@ export async function handleZaloConversationEvent(
         customerId: userId,
         recipientUserId: normalizeZaloId(sender?.id) || userId,
         aliases: authenticatedAliases,
-        text: userText,
+        text: userText || '',
         messageId: String(message?.msg_id || '').trim(),
         receivedAt: inboundReceivedAt,
+        ...(isImageOnly ? { mediaType: 'IMAGE' as const } : {}),
       });
       if (testHandled) return;
     }
@@ -156,10 +167,18 @@ export async function handleZaloConversationEvent(
     });
     console.log(`[Zalo OA] Incoming message from user ${userId}; event=${event_name || 'unknown'}`);
     try {
-      const trimmed = userText.trim();
+      const trimmed = userText?.trim() || '';
       const now = Date.now();
       const messageId = String(message?.msg_id || '').trim();
+      const humanTakeoverBeforeSessionRestore = allLinkedIds.some((id) => inMemoryCustomers.get(id)?.human_takeover);
       const { session } = ensureActiveChatSession(userId, { linkedIds: allLinkedIds, initialInfo: {} });
+      if (isImageOnly && humanTakeoverBeforeSessionRestore) {
+        session.humanTakeover = true;
+        for (const id of allLinkedIds) {
+          const customer = inMemoryCustomers.get(id);
+          if (customer) customer.human_takeover = true;
+        }
+      }
       activeConversationSessionId = session.sessionId || null;
       ensureConversationControl(session);
       const oaId = normalizeZaloId(payload?.oa_id) || normalizeZaloId(recipient?.id) || 'default-oa';
@@ -174,6 +193,38 @@ export async function handleZaloConversationEvent(
       }
       if (messageId && session.processedCustomerMessageIds.includes(messageId)) {
         console.info(`[Zalo OA] Ignored persisted duplicate customer message ${messageId} for ${userId}`);
+        return;
+      }
+
+      if (isImageOnly) {
+        if (messageId) {
+          session.processedCustomerMessageIds.push(messageId);
+          if (session.processedCustomerMessageIds.length > 200) session.processedCustomerMessageIds.splice(0, session.processedCustomerMessageIds.length - 200);
+        }
+        saveSessionsCache();
+        // Keep a CRM record of the received media without adding a media marker
+        // to the conversation history that can later be supplied to GE1.
+        session.currentInfo = expressDraftToCrmInfo(expressSession.draft);
+        await recordCrmInteraction(userId, 'user', '[Khách gửi hình ảnh]', session.currentInfo, undefined, session.sessionId);
+
+        const activePauseUntil = await getHumanPauseUntil(allLinkedIds);
+        const humanTakeover = Boolean(activePauseUntil && activePauseUntil > now) || humanTakeoverBeforeSessionRestore || session.humanTakeover || allLinkedIds.some((id) => inMemoryCustomers.get(id)?.human_takeover);
+        if (session.isPaused || humanTakeover) {
+          console.info(`[ZALO_IMAGE_RULE] customer=${userId} action=suppressed reason=${session.isPaused ? 'SESSION_PAUSED' : 'HUMAN_HANDOVER'}`);
+          return;
+        }
+
+        if (!await generationStillCurrent('BEFORE_IMAGE_RULE_REPLY')) return;
+        const sent = await (dependencies.sendChatbotReply || sendChatbotReply)(userId, ZALO_IMAGE_UNSUPPORTED_REPLY);
+        if (sent && await generationStillCurrent('AFTER_IMAGE_RULE_REPLY')) {
+          session.history.push({ role: 'model', content: ZALO_IMAGE_UNSUPPORTED_REPLY });
+          session.lastBotMessageAt = Date.now();
+          expressSession.history.push({ role: 'model', content: ZALO_IMAGE_UNSUPPORTED_REPLY });
+          expressSession.updatedAt = Date.now();
+          saveSessionsCache();
+          await recordCrmInteraction(userId, 'bot', ZALO_IMAGE_UNSUPPORTED_REPLY, session.currentInfo, 'ShipBot AI (Rule Base)', session.sessionId);
+        }
+        console.info(`[ZALO_IMAGE_RULE] customer=${userId} action=reply sent=${sent}`);
         return;
       }
 
