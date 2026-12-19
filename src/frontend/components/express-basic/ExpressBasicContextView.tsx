@@ -13,6 +13,8 @@ export type ExpressBasicQuoteView = {
 };
 
 export type ExpressBasicContextState = {
+  experimentId?: string;
+  sessionId?: string;
   formSent: boolean;
   closed: boolean;
   intent: string | null;
@@ -37,12 +39,13 @@ export function ExpressBasicContextView({ state, syncState, mode, onReset }: Pro
   const rejected = Array.isArray(state.validation?.rejected) ? state.validation.rejected : [];
   const accepted = state.validation?.accepted && typeof state.validation.accepted === 'object' ? state.validation.accepted : {};
   const quoteHistory = Array.isArray(state.quoteHistory) ? state.quoteHistory : [];
+  const visibleQuoteHistory = mode === 'EXPERIMENT' ? quoteHistory.filter((quote) => quote.draftVersion === state.draftVersion) : quoteHistory;
 
   return <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-violet-200 bg-white shadow-sm">
     <header className="border-b border-violet-100 bg-violet-50/70 p-5">
       <p className="text-xs font-semibold uppercase tracking-widest text-violet-700">Khung ngữ cảnh {mode === 'ZALO' ? 'Zalo thật' : 'độc lập'}</p>
       <h2 className="mt-2 text-lg font-bold text-slate-900">Express Basic</h2>
-      <p className="mt-2 text-sm leading-relaxed text-slate-600">Gemini tư vấn và trích xuất thông tin trong cùng lượt. Rule Base kiểm tra dữ liệu, cập nhật draft và báo giá. {mode === 'ZALO' ? 'Báo giá được đọc từ lịch sử của phiên chat.' : 'Báo giá bên dưới chỉ là mô phỏng cục bộ.'}</p>
+      <p className="mt-2 text-sm leading-relaxed text-slate-600">Gemini tư vấn và trích xuất thông tin trong cùng lượt. Rule Base kiểm tra dữ liệu, cập nhật draft và báo giá. {mode === 'ZALO' ? 'Báo giá được đọc từ lịch sử của phiên chat.' : 'Báo giá đồng bộ theo phiên; thông báo Ops và Supplier mang nhãn thử nghiệm.'}</p>
     </header>
     <div className="flex-1 space-y-4 overflow-y-auto p-5">
       <div className={'rounded-xl p-3 text-sm ' + (state.closed ? 'bg-slate-100 text-slate-700' : 'bg-emerald-50 text-emerald-800')}>
@@ -75,9 +78,9 @@ export function ExpressBasicContextView({ state, syncState, mode, onReset }: Pro
         {Object.keys(accepted).length > 0 && <pre className="max-h-48 overflow-auto rounded-lg bg-emerald-50 p-3 text-xs text-emerald-900">{JSON.stringify(accepted, null, 2)}</pre>}
         {rejected.map((issue, index) => <div key={`${issue.field}-${issue.code}-${index}`} className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900"><strong>{issue.field} · {issue.code}</strong><p>{issue.message}</p></div>)}
       </section>}
-      {quoteHistory.length > 0 && <section className="space-y-2 rounded-xl border border-violet-200 bg-violet-50 p-3">
+      {visibleQuoteHistory.length > 0 && <section className="space-y-2 rounded-xl border border-violet-200 bg-violet-50 p-3">
         <h3 className="text-xs font-bold uppercase tracking-wide text-violet-800">Lịch sử báo giá</h3>
-        {quoteHistory.slice(-5).reverse().map((quote) => <div key={quote.quoteVersion} className="rounded-lg border border-violet-100 bg-white p-3 text-xs">
+        {visibleQuoteHistory.slice(-5).reverse().map((quote) => <div key={`${state.sessionId || 'session'}-${quote.quoteVersion}`} className="rounded-lg border border-violet-100 bg-white p-3 text-xs">
           <p className="font-semibold text-slate-800">Báo giá v{quote.quoteVersion} · {quote.status === 'SUCCESS' ? 'Thành công' : quote.status === 'UNAVAILABLE' ? 'Chưa có giá' : 'Lỗi tính giá'} · {quote.source}</p>
           <p className="mt-1 whitespace-pre-line text-slate-700">{quote.reply}</p>
         </div>)}

@@ -211,6 +211,34 @@ export function getOrCreateZaloSession(
   return { session, isNewSession: true };
 }
 
+/** Restore a production Zalo Express session snapshot owned by quote-workflow. */
+export function restoreZaloSessionSnapshot(snapshot: Omit<ExpressBasicSession, 'formToken'>): ExpressBasicSession | undefined {
+  pruneExpiredSessions();
+  const owner = snapshot.owner;
+  if (owner.channel !== 'ZALO' || ownerMode(owner) !== 'NORMAL' || snapshot.status !== 'ACTIVE') return undefined;
+  const existing = sessions.get(snapshot.sessionId);
+  if (existing) return JSON.stringify(existing.owner) === JSON.stringify(owner) ? existing : undefined;
+
+  const aliases = Array.from(new Set([
+    owner.customerId,
+    owner.recipientUserId,
+    owner.canonicalCustomerId || '',
+    ...(owner.customerAliases || []),
+  ].map((id) => String(id || '').trim()).filter((id) => id && id !== owner.oaId)));
+  const matchingOwnerSession = zaloOwnerSessions.get(ownerKey(owner));
+  if (matchingOwnerSession && matchingOwnerSession !== snapshot.sessionId) return undefined;
+  if (aliases.some((id) => {
+    const indexed = zaloAliasSessions.get(aliasKey(owner.oaId, id, ownerMode(owner)));
+    return Boolean(indexed && indexed !== snapshot.sessionId);
+  })) return undefined;
+
+  const restored: ExpressBasicSession = { ...structuredClone(snapshot), formToken: null };
+  sessions.set(restored.sessionId, restored);
+  zaloOwnerSessions.set(ownerKey(owner), restored.sessionId);
+  for (const id of aliases) zaloAliasSessions.set(aliasKey(owner.oaId, id, ownerMode(owner)), restored.sessionId);
+  return restored;
+}
+
 export async function resetZaloSession(owner: ZaloOwner, linkedCustomerIds: string[] = []): Promise<ExpressBasicSession> {
   const current = getOrCreateZaloSession(owner, linkedCustomerIds).session;
   return withSessionLock(current.sessionId, () => {

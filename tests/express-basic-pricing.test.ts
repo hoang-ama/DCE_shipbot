@@ -155,7 +155,7 @@ test('quantity-only draft change increments version and passes group total weigh
   clearExpressBasicSessionsForTests();
 });
 
-test('multi-turn collection accumulates data then sends one summary and locks the session', async () => {
+test('multi-turn collection accumulates data, sends one summary, and keeps the session open', async () => {
   clearExpressBasicSessionsForTests();
   const session = getOrCreateSession('multi-turn-collection');
   const turns = [
@@ -178,9 +178,10 @@ test('multi-turn collection accumulates data then sends one summary and locks th
       assert.equal(session.draft.items.length, 1);
       acknowledgeFlowDelivery(session, result.deliveryTransition);
       let extraCalls = 0;
-      const locked = await processExpressBasic(session, 'Tổng khối lượng là bao nhiêu?', async () => { extraCalls++; throw new Error('completed session must suppress AI'); });
-      assert.equal(locked.suppressed, true);
-      assert.equal(extraCalls, 0);
+      const followUp = await processExpressBasic(session, 'Tổng khối lượng là bao nhiêu?', async () => { extraCalls++; throw new Error('model should receive follow-up'); });
+      assert.notEqual(followUp.suppressed, true);
+      assert.equal(extraCalls, 1);
+      assert.notEqual(followUp.deliveryTransition?.type, 'SUMMARY');
     }
   }
   clearExpressBasicSessionsForTests();
@@ -487,10 +488,10 @@ test('complete shipping collection sends one summary and waits for outbound ackn
   assert.equal(session.quoteHistory.length, 0);
   assert.equal(response.deliveryTransition?.type, 'SUMMARY');
   assert.match(response.reply, /Địa chỉ lấy hàng/u);
-  assert.equal(session.status, 'ACTIVE', 'the session closes only after the summary is delivered');
+  assert.equal(session.status, 'ACTIVE', 'the session remains open while summary delivery is pending');
   assert.equal(calls, 2);
   acknowledgeFlowDelivery(session, response.deliveryTransition);
-  assert.equal(session.status, 'CLOSED');
+  assert.equal(session.status, 'ACTIVE');
   assert.equal(session.flow?.stage, 'COMPLETED');
   clearExpressBasicSessionsForTests();
 });

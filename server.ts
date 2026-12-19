@@ -21,6 +21,7 @@ import { createDispatchRouter } from './src/orchestrator/routes';
 import { messageRouter } from './src/modules/zalo/webhook';
 import { formsRouter } from './src/modules/forms/routes';
 import { expressBasicRouter } from './src/chatbot/express-basic/routes';
+import { zaloQuoteWorkflow } from './src/chatbot/express-basic/quote-workflow/zalo';
 import { createCallMonitoringService } from './call-monitoring-service/src/service.js';
 import { createCallMonitoringRouter } from './src/modules/call-monitoring/routes';
 import { loadCallMonitoringConfig } from './src/modules/call-monitoring/config';
@@ -36,6 +37,8 @@ async function main() {
   loadTokenCache();
   restoreSharedTokenStatus();
   loadSessionsCache();
+  await zaloQuoteWorkflow.restore();
+  zaloQuoteWorkflow.start();
   const callMonitoringConfig = loadCallMonitoringConfig();
   const callMonitoring = createCallMonitoringService({
     config: callMonitoringConfig,
@@ -115,6 +118,7 @@ async function main() {
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    zaloQuoteWorkflow.stop();
     const forceExit = setTimeout(() => process.exit(1), 5000);
     forceExit.unref();
     server.close(() => {

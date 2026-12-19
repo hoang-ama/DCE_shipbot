@@ -511,7 +511,7 @@ async function processExpressBasicCollection(
       return finish(reply, validation, 'RULE_BASE', 'rule', 'STOP', undefined, 'CUSTOMER_STOP_REQUEST');
     }
 
-    if (shippingComplete) {
+    if (shippingComplete && currentFlow.summaryDeliveredVersion !== session.draftVersion) {
       const reply = formatShippingSummary(session.draft);
       currentFlow.stage = 'SUMMARY_PENDING';
       session.lastValidation = validation;
@@ -522,7 +522,7 @@ async function processExpressBasicCollection(
 
     await checkContinue('BEFORE_GEMINI_2');
     const requirements: Partial<Record<'pickup' | 'destination', string[]>> = {};
-    const detailRule = 'Địa chỉ đủ chi tiết nếu có phường/xã, đơn vị hành chính tương đương hoặc thông tin cụ thể hơn như thôn, xóm, ngõ, số nhà kèm tên đường, tòa nhà hoặc địa điểm cụ thể. Không bắt buộc có phường/xã nếu đã đủ chi tiết. Không tự bịa, không xác minh địa danh.';
+    const detailRule = 'Địa chỉ đủ chi tiết nếu đáp ứng ít nhất một trong các điều kiện sau: có phường/xã, đơn vị hành chính tương đương (hoặc cấp tương đương); có số nhà kèm tên đường, phố; có ngõ, ngách, hẻm, thôn, xóm, bản, ấp hoặc tổ dân phố có định danh; có tên tòa nhà, chung cư, khu đô thị, nhà máy, kho hàng, trường học, bệnh viện hoặc địa điểm cụ thể có thể nhận biết. Không bắt buộc có phường/xã nếu đã đủ chi tiết theo các điều kiện trên. Ví dụ, thông tin cụ thể có thể là thôn, xóm, ngõ, số nhà kèm tên đường, tòa nhà hoặc địa điểm cụ thể. Địa chỉ chỉ có tỉnh/thành phố, quận/huyện, tên đường hoặc khu vực chung chung mà không có thông tin chi tiết hơn thì chưa đạt. Không yêu cầu khách bổ sung các cấp hành chính khác khi địa chỉ đã đủ chi tiết. Chỉ đánh giá độ chi tiết của địa chỉ hiện tại; không xác minh địa danh, không xác định tỉnh/thành phố, không tự bổ sung thông tin và không sử dụng độ chi tiết của địa chỉ cũ đã bị thay thế. Không tự bịa, không xác minh địa danh.';
     for (const field of ADDRESS_FIELDS) {
       const address = session.draft[field].trim();
       const state = session.draft.addressResolution?.[field];
@@ -591,7 +591,8 @@ async function processExpressBasicCollection(
       }
     }
     const postGeminiValidation = validateShippingCollectionDraft(session.draft, session.pendingUpdateIssues);
-    if (postGeminiValidation.status === 'VALID' && postGeminiValidation.rejected.length === 0) {
+    if (postGeminiValidation.status === 'VALID' && postGeminiValidation.rejected.length === 0
+      && currentFlow.summaryDeliveredVersion !== session.draftVersion) {
       const summary = formatShippingSummary(session.draft);
       currentFlow.stage = 'SUMMARY_PENDING';
       session.lastValidation = postGeminiValidation;

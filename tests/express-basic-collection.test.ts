@@ -55,14 +55,15 @@ test('collection completes with four fields, uses one Gemini call, and summary i
 
   acknowledgeFlowDelivery(session, result.deliveryTransition);
   assert.equal(session.flow?.stage, 'COMPLETED');
-  assert.equal(session.status, 'CLOSED');
+  assert.equal(session.status, 'ACTIVE');
   let postCompletionCalls = 0;
   const suppressed = await processExpressBasic(session, 'Tôi còn muốn hỏi thêm.', async () => {
     postCompletionCalls += 1;
     throw new Error('Gemini must not be called');
   });
-  assert.equal(suppressed.suppressed, true);
-  assert.equal(postCompletionCalls, 0);
+  assert.notEqual(suppressed.suppressed, true);
+  assert.equal(postCompletionCalls, 1);
+  assert.notEqual(suppressed.deliveryTransition?.type, 'SUMMARY');
   clearExpressBasicSessionsForTests();
 });
 

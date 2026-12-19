@@ -39,3 +39,7 @@ call-monitoring-service/logs/*
 !call-monitoring-service/logs/.gitkeep
 call-monitoring-service/node_modules/**
 call-monitoring-service/.git/**
+
+# Local test runs and generated evaluation artifacts
+/testing/
+/.express_basic_quote_workflows.json

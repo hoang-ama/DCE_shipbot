@@ -44,7 +44,7 @@ test('complete collection summarizes once without quote, pricing or confirmation
   assert.equal(result.aiTrace?.steps.some((step) => step.node.startsWith('gemini_2_5') || step.node.startsWith('gemini_3') || step.node.startsWith('gemini_4')), false);
   acknowledgeFlowDelivery(session, result.deliveryTransition);
   assert.equal(session.flow?.stage, 'COMPLETED');
-  assert.equal(session.status, 'CLOSED');
+  assert.equal(session.status, 'ACTIVE');
   clearExpressBasicSessionsForTests();
 });
 

@@ -10,6 +10,7 @@ import { invalidateConversationGeneration } from '../locks';
 import { getOrCreateZaloSession } from '../../express-basic/session';
 import type { ExpressSessionOwner } from '../../express-basic/types';
 import { expressDraftToCrmInfo } from '../../express-basic/crm-adapter';
+import { zaloQuoteWorkflow } from '../../express-basic/quote-workflow/zalo';
 
 export interface OAAdminIntervention {
   eventName: string;
@@ -156,6 +157,7 @@ export async function handleOAIntervention(event: OAAdminIntervention): Promise<
   };
   const expressSessionResult = getOrCreateZaloSession(expressOwner, customerIds);
   const expressSession = expressSessionResult.session;
+  await zaloQuoteWorkflow.cancelOwner(expressSession.owner, 'HUMAN_TAKEOVER');
   if (expressSessionResult.isNewSession && session.history.length) {
     expressSession.history = session.history.slice(-20).map((entry) => ({ role: entry.role, content: entry.content }));
   }

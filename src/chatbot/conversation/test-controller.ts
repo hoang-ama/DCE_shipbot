@@ -116,12 +116,12 @@ export async function routeTestMessage(
         return;
       }
 
-      if (expressSession.flow?.stage === 'COMPLETED' || expressSession.flow?.stage === 'SUMMARY_PENDING') {
+      if (expressSession.flow?.stage === 'SUMMARY_PENDING') {
         expressSession.history.push({ role: 'user', content: input.text });
         if (expressSession.history.length > 40) expressSession.history.splice(0, expressSession.history.length - 40);
         expressSession.updatedAt = Date.now();
         deliveryStatus = 'SUPPRESSED';
-        detail = { reason: expressSession.flow.stage === 'COMPLETED' ? 'EXPRESS_BASIC_SESSION_COMPLETED' : 'SUMMARY_DELIVERY_PENDING_RECONCILIATION', aiCalled: false };
+        detail = { reason: 'SUMMARY_DELIVERY_PENDING_RECONCILIATION', aiCalled: false };
         return;
       }
 

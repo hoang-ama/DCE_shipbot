@@ -13,6 +13,7 @@ export interface ExpressBasicFlowState {
   confirmationVersion: number | null;
   confirmedShippingVersion: number | null;
   acceptedQuoteVersion: number | null;
+  summaryDeliveredVersion?: number | null;
 }
 export type ExpressBasicDeliveryTransition =
   | { type: 'SHIPPING_CONFIRMATION'; draftVersion: number }

@@ -23,6 +23,8 @@ import { expressDraftToCrmInfo } from '../express-basic/crm-adapter';
 import { acknowledgeFlowDelivery } from '../express-basic/flow';
 import { routeTestMessage } from './test-controller';
 import type { AITrace } from '../../shared/types';
+import { zaloQuoteWorkflow } from '../express-basic/quote-workflow/zalo';
+import type { QuoteWorkflowService } from '../express-basic/quote-workflow/service';
 
 const processedInboundZaloMessages = new Map<string, number>();
 const INBOUND_ZALO_DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -51,8 +53,9 @@ function isDuplicateInboundZaloMessage(userId: string, rawMessageId: unknown): b
 export async function handleZaloConversationEvent(
   payload: any,
   auth: { authenticated?: boolean } = {},
-  dependencies: { processExpressBasic?: typeof processExpressBasic; sendPauseNotice?: typeof sendPauseNotice } = {},
+  dependencies: { processExpressBasic?: typeof processExpressBasic; sendPauseNotice?: typeof sendPauseNotice; quoteWorkflow?: QuoteWorkflowService } = {},
 ): Promise<void> {
+  const quoteWorkflow = dependencies.quoteWorkflow || zaloQuoteWorkflow;
   const inboundReceivedAt = Date.now();
   const { event_name, user_id_by_app, sender, recipient, message } = payload || {};
   const eventSource = classifyZaloEvent(payload);
@@ -179,6 +182,7 @@ export async function handleZaloConversationEvent(
       // but cannot trigger an outbound message or AI work.
       const activePauseUntil = await getHumanPauseUntil(allLinkedIds);
       if (activePauseUntil && activePauseUntil > now) {
+        await quoteWorkflow.cancel(expressSession.sessionId, 'HUMAN_TAKEOVER');
         if (messageId) {
           session.processedCustomerMessageIds.push(messageId);
           if (session.processedCustomerMessageIds.length > 200) session.processedCustomerMessageIds.splice(0, session.processedCustomerMessageIds.length - 200);
@@ -241,6 +245,7 @@ export async function handleZaloConversationEvent(
       // GEMINI_FAILURE and other terminal session pauses suppress every
       // automated customer response, including partner/order command handlers.
       if (session.isPaused) {
+        await quoteWorkflow.cancel(expressSession.sessionId, 'CONVERSATION_PAUSED');
         const pausedMessage = recordCustomerMessage(session, messageId);
         if (pausedMessage.duplicate) return;
         session.lastActive = now;
@@ -264,24 +269,10 @@ export async function handleZaloConversationEvent(
         session.history = [];
         saveSessionsCache();
       }
-      if (session.expressBasicSummaryStatus && !isResetOrder) {
-        const received = recordCustomerMessage(session, messageId);
-        if (received.duplicate) return;
-        session.history.push({ role: 'user', content: userText });
-        if (session.history.length > 40) session.history.splice(0, session.history.length - 40);
-        session.lastActive = now;
-        session.lastCustomerMessageAt = now;
-        session.idleFollowUpSent = true;
-        session.currentInfo = expressDraftToCrmInfo(expressSession.draft);
-        await recordCrmInteraction(userId, 'user', userText, session.currentInfo, undefined, session.sessionId);
-        saveSessionsCache();
-        console.info(`[EXPRESS_BASIC_SESSION_LOCKED] customer=${userId} status=${session.expressBasicSummaryStatus} outbound=false ai=false`);
-        return;
-      }
-
       // 3. PHIÊN CHAT CỐ ĐỊNH 24H CHO KHÁCH HÀNG ZALO OA; khách chọn nhóm rồi chọn nhánh con
       if (!await generationStillCurrent('BEFORE_AI')) return;
       if (!session.isPaused && session.customerMessageCount >= MAX_CUSTOMER_MESSAGES) {
+        await quoteWorkflow.cancel(expressSession.sessionId, 'MESSAGE_LIMIT_REACHED');
         if (messageId) session.processedCustomerMessageIds.push(messageId);
         pauseConversation(session, 'MESSAGE_LIMIT_REACHED');
         session.lastActive = now; session.lastCustomerMessageAt = now;
@@ -304,6 +295,7 @@ export async function handleZaloConversationEvent(
       saveSessionsCache();
 
       if (isResetOrder && !session.humanTakeover) {
+        await quoteWorkflow.cancel(expressSession.sessionId, 'CUSTOMER_RESET');
         expressSession = await resetZaloSession(expressOwner, allLinkedIds);
         session.history = [];
         session.currentInfo = {};
@@ -322,6 +314,8 @@ export async function handleZaloConversationEvent(
       session.lastCustomerMessageAt = Date.now();
       session.idleFollowUpSent = false;
 
+      let committedWorkflowSession: typeof expressSession | undefined;
+      const workflowSessionsToCancel: Array<{ sessionId: string; reason: string }> = [];
       await withSessionLock(expressSession.sessionId, async () => {
         if (!await generationStillCurrent('BEFORE_EXPRESS_BASIC')) return;
         const cached = messageId
@@ -360,8 +354,11 @@ export async function handleZaloConversationEvent(
           working.history = result.newOrder ? [] : working.history.slice(0, historyLength);
           working.history.push({ role: 'user', content: userText });
           working.updatedAt = Date.now();
-          if (result.newOrder && expressSession.status === 'CLOSED') expressSession = replaceClosedSessionWithNewOrder(expressSession, working);
-          else commitSessionChanges(expressSession, working);
+          if (result.newOrder && expressSession.status === 'CLOSED') {
+            workflowSessionsToCancel.push({ sessionId: expressSession.sessionId, reason: 'NEW_ORDER' });
+            expressSession = replaceClosedSessionWithNewOrder(expressSession, working);
+          } else commitSessionChanges(expressSession, working);
+          committedWorkflowSession = expressSession;
           const fallbackReply = buildGeminiFailureReply(expressSession);
           session.history.push({ role: 'user', content: userText });
           session.currentInfo = expressDraftToCrmInfo(expressSession.draft);
@@ -423,10 +420,12 @@ export async function handleZaloConversationEvent(
         committed.history.push({ role: 'user', content: userText });
         committed.updatedAt = Date.now();
         if (result.newOrder && !(pauseReason && spam.isSpam)) {
+          workflowSessionsToCancel.push({ sessionId: expressSession.sessionId, reason: 'NEW_ORDER' });
           expressSession = replaceClosedSessionWithNewOrder(expressSession, committed);
         } else {
           commitSessionChanges(expressSession, committed);
         }
+        committedWorkflowSession = expressSession;
         session.history.push({ role: 'user', content: userText });
         session.currentInfo = expressDraftToCrmInfo(expressSession.draft);
         let summaryPendingDurable = true;
@@ -501,6 +500,14 @@ export async function handleZaloConversationEvent(
           storeIdempotentResult(expressSession.sessionId, messageId, result);
         }
       });
+      for (const pending of workflowSessionsToCancel) await quoteWorkflow.cancel(pending.sessionId, pending.reason);
+      if (committedWorkflowSession) {
+        if (session.isPaused || session.humanTakeover) {
+          await quoteWorkflow.cancel(committedWorkflowSession.sessionId, session.pauseReason || 'CONVERSATION_PAUSED');
+        } else {
+          await quoteWorkflow.updateDraft(committedWorkflowSession);
+        }
+      }
     } catch (err: any) {
       logZaloEvent('error', `Lỗi xử lý tin nhắn của user ${userId}: ${err?.message}`);
       console.error('[Zalo OA] Error processing chat reply:', err?.message);

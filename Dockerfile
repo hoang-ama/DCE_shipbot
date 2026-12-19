@@ -30,7 +30,7 @@ COPY call-monitoring-service/web ./call-monitoring-service/web
 COPY call-monitoring-service/package.json ./call-monitoring-service/package.json
 
 # Ensure runtime user can write fallback cache files (.zalo_token.json, .zalo_sessions.json)
-RUN mkdir -p /app/data /app/logs /app/token-data /app/call-monitoring-service/runtime && chown -R node:node /app
+RUN mkdir -p /app/data /app/logs /app/token-data /app/quote-workflow-data /app/call-monitoring-service/runtime && chown -R node:node /app
 USER node
 
 EXPOSE 2700

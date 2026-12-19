@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { Header } from './components/Header';
 import { ExperimentChatPanel } from './components/experiment/ExperimentChatPanel';
 import { ExpressBasicContextPanel } from './components/experiment/ExpressBasicContextPanel';
@@ -19,7 +19,8 @@ import { ZaloStatusModal } from './components/ZaloStatusModal';
 import { CrmModal } from './components/CrmModal';
 import { TestSessionsModal } from './components/TestSessionsModal';
 import { DispatchMonitorModal } from './components/DispatchMonitorModal';
-import { expressBasicQuoteChatMessageId, shouldSyncExpressBasicQuoteToChat } from './utils/express-basic-quote-sync';
+import { expressBasicQuoteChatMessageId, expressBasicQuoteChatMessagePrefix, isCurrentExpressBasicQuote, shouldAppendExpressBasicQuoteMessage, shouldSyncExpressBasicQuoteToChat } from './utils/express-basic-quote-sync';
+import type { ExpressBasicQuoteSessionIdentity } from './utils/express-basic-quote-sync';
 import { resolveAddressForDraft } from '../chatbot/validation/field-check';
 import { AITrace, ChatMessage, ShippingInfo, OrderRecord, RoutingConfig } from '../shared/types';
 import {
@@ -33,7 +34,7 @@ import {
 
 const STORAGE_ORDERS_KEY = 'dev_bot_saved_orders_v1';
 const EXPRESS_BASIC_WELCOME = 'Xin chào! Đây là khung thử nghiệm Đi Chung Express.';
-type ExpressBasicView = { formSent: boolean; closed: boolean; intent: string | null; draft: ExpressFormInput; draftVersion: number; validation?: FormValidationResult; quoteHistory?: ExpressBasicQuoteView[] };
+type ExpressBasicView = { formSent: boolean; closed: boolean; intent: string | null; draft: ExpressFormInput; draftVersion: number; experimentId?: string; sessionId?: string; validation?: FormValidationResult; quoteHistory?: ExpressBasicQuoteView[] };
 const EMPTY_EXPRESS_DRAFT: ExpressFormInput = { pickup: '', destination: '', items: [], deliveryTime: '', notes: '' };
 const EMPTY_EXPRESS_BASIC_VIEW: ExpressBasicView = { formSent: false, closed: false, intent: null, draft: EMPTY_EXPRESS_DRAFT, draftVersion: 0, quoteHistory: [] };
 const INITIAL_MAIN_ZALO_INFO: ShippingInfo = { ...INITIAL_SHIPPING_INFO, mainVertical: 'chuyen_hang', subVertical: 'express' };
@@ -73,6 +74,7 @@ export default function App() {
   }]);
   const [isExperimentLoading, setIsExperimentLoading] = useState(false);
   const [experimentId, setExperimentId] = useState(() => `experiment-${Date.now()}`);
+  const experimentIdentityRef = useRef<ExpressBasicQuoteSessionIdentity>({ experimentId, sessionId: '', draftVersion: 0 });
   const [expressBasicView, setExpressBasicView] = useState<ExpressBasicView>({ ...EMPTY_EXPRESS_BASIC_VIEW, draft: { ...EMPTY_EXPRESS_DRAFT } });
   const [liveCustomer, setLiveCustomer] = useState<LiveCustomer | null>(null);
   const [trackingCode, setTrackingCode] = useState<string>(generateTrackingCode());
@@ -231,7 +233,9 @@ export default function App() {
         body: JSON.stringify({ experimentId }),
       }).catch(() => undefined);
     }
-    setExperimentId(`experiment-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+    const nextExperimentId = `experiment-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    experimentIdentityRef.current = { experimentId: nextExperimentId, sessionId: '', draftVersion: 0 };
+    setExperimentId(nextExperimentId);
     setExpressBasicView({ ...EMPTY_EXPRESS_BASIC_VIEW, draft: { ...EMPTY_EXPRESS_DRAFT, items: [] } });
     setExperimentMessages([{
       id: `experiment-welcome-main_test-${Date.now()}`, sender: 'bot',
@@ -247,6 +251,7 @@ export default function App() {
   };
 
   const handleSendExperimentMessage = async (userText: string) => {
+    const requestExperimentId = experimentId;
     const userMsg: ChatMessage = {
       id: `experiment-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       sender: 'user', text: userText,
@@ -260,18 +265,36 @@ export default function App() {
           const response = await fetch('/api/express-basic/playground', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ experimentId, messageId: userMsg.id, message: userText }),
+            body: JSON.stringify({ experimentId: requestExperimentId, messageId: userMsg.id, message: userText }),
             signal: AbortSignal.timeout(180_000),
           });
           const result = await response.json().catch(() => ({}));
           if (!response.ok) throw new Error(result.error || `Express Basic lỗi HTTP ${response.status}`);
           return result;
         })();
-      setExpressBasicView((previous) => ({ formSent: Boolean(data.formSent), closed: Boolean(data.closed), intent: data.intent || null, draft: data.draft || previous.draft, draftVersion: Number.isInteger(data.draftVersion) ? data.draftVersion : previous.draftVersion, validation: data.validation, quoteHistory: data.quote ? [...(previous.quoteHistory || []).filter((quote) => quote.quoteVersion !== data.quote.quoteVersion), data.quote] : previous.quoteHistory }));
+      if (experimentIdentityRef.current.experimentId !== requestExperimentId || data.experimentId !== requestExperimentId) return;
+      const returnedSessionId = typeof data.sessionId === 'string' ? data.sessionId : experimentIdentityRef.current.sessionId;
+      const returnedDraftVersion = Number.isInteger(data.draftVersion) ? data.draftVersion : experimentIdentityRef.current.draftVersion;
+      const sessionChanged = Boolean(returnedSessionId && experimentIdentityRef.current.sessionId && returnedSessionId !== experimentIdentityRef.current.sessionId);
+      const draftVersionChanged = Boolean(returnedSessionId && returnedSessionId === experimentIdentityRef.current.sessionId
+        && returnedDraftVersion !== experimentIdentityRef.current.draftVersion);
+      if (sessionChanged || draftVersionChanged) {
+        const oldPrefix = expressBasicQuoteChatMessagePrefix(requestExperimentId, experimentIdentityRef.current.sessionId);
+        setExperimentMessages((previous) => previous.filter((message) => !message.id.startsWith(oldPrefix)));
+      }
+      experimentIdentityRef.current = { experimentId: requestExperimentId, sessionId: returnedSessionId || '', draftVersion: returnedDraftVersion };
+      const responseQuote = data.quote as ExpressBasicQuoteView | undefined;
+      setExpressBasicView((previous) => ({ formSent: Boolean(data.formSent), closed: Boolean(data.closed), intent: data.intent || null,
+        experimentId: requestExperimentId, sessionId: returnedSessionId || undefined, draft: data.draft || previous.draft,
+        draftVersion: returnedDraftVersion, validation: data.validation,
+        quoteHistory: responseQuote ? [...(sessionChanged ? [] : previous.quoteHistory || []).filter((quote) => quote.quoteVersion !== responseQuote.quoteVersion), responseQuote] : sessionChanged ? [] : previous.quoteHistory }));
       if (data.paused && !data.reply) return;
       if (data.suppressed || typeof data.reply !== 'string' || !data.reply.trim()) return;
-      setExperimentMessages(previous => [...previous, {
-        id: Number.isInteger(data.quoteVersion) ? `main-test-quote-${experimentId}-${data.quoteVersion}` : `experiment-bot-${Date.now()}`, sender: 'bot', text: data.reply,
+      const isQuoteReply = Boolean(responseQuote && returnedSessionId && shouldSyncExpressBasicQuoteToChat(responseQuote)
+        && responseQuote.draftVersion === returnedDraftVersion);
+      const botMessageId = isQuoteReply ? expressBasicQuoteChatMessageId(requestExperimentId, responseQuote!.quoteVersion, returnedSessionId) : `experiment-bot-${Date.now()}`;
+      setExperimentMessages(previous => isQuoteReply && !shouldAppendExpressBasicQuoteMessage(previous.map((message) => message.id), botMessageId) ? previous : [...previous, {
+        id: botMessageId, sender: 'bot', text: data.reply,
         timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
         aiTrace: data.aiTrace, replyToId: userMsg.id, ...(typeof data.formPath === 'string' && /^\/form\/express\?t=[a-f0-9]{64}$/u.test(data.formPath) ? { formPath: data.formPath } : {}),
       }]);
@@ -281,14 +304,29 @@ export default function App() {
     } finally { setIsExperimentLoading(false); }
   };
 
-  const handleExpressBasicQuoteAvailable = (quote: ExpressBasicQuoteView) => {
-    if (!shouldSyncExpressBasicQuoteToChat(quote)) return;
-    const id = expressBasicQuoteChatMessageId(experimentId, quote.quoteVersion);
-    setExperimentMessages((previous) => previous.some((message) => message.id === id) ? previous : [...previous, {
+  const handleExperimentDraftUpdate = (next: Partial<ExpressBasicView>) => {
+    const current = experimentIdentityRef.current;
+    if (current.experimentId !== experimentId) return;
+    if (typeof next.sessionId === 'string' && Number.isInteger(next.draftVersion)) {
+      const sessionChanged = Boolean(current.sessionId && current.sessionId !== next.sessionId);
+      const draftChanged = Boolean(current.sessionId && current.sessionId === next.sessionId && current.draftVersion !== next.draftVersion);
+      if (sessionChanged || draftChanged) {
+        const oldPrefix = expressBasicQuoteChatMessagePrefix(experimentId, current.sessionId);
+        setExperimentMessages((previous) => previous.filter((message) => !message.id.startsWith(oldPrefix)));
+      }
+      experimentIdentityRef.current = { experimentId, sessionId: next.sessionId, draftVersion: next.draftVersion as number };
+    }
+    setExpressBasicView((previous) => ({ ...previous, ...next }));
+  };
+
+  const handleExpressBasicQuoteAvailable = (quote: ExpressBasicQuoteView, identity: ExpressBasicQuoteSessionIdentity) => {
+    if (!isCurrentExpressBasicQuote(quote, identity, experimentIdentityRef.current)) return;
+    const id = expressBasicQuoteChatMessageId(identity.experimentId, quote.quoteVersion, identity.sessionId);
+    setExperimentMessages((previous) => shouldAppendExpressBasicQuoteMessage(previous.map((message) => message.id), id) ? [...previous, {
       id, sender: 'bot', text: quote.reply,
       timestamp: new Date(quote.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      aiTrace: { source: 'rule', reason: 'EXPRESS_BASIC_FORM_QUOTE_SYNC', architecture: 'EXPRESS_BASIC', replySource: 'RULE_BASE', intent: 'INQUIRY', elapsedMs: 0, steps: [{ node: 'form_quote_sync', status: 'ok', reason: 'QUOTE_VERSION_DEDUPLICATED', detail: { experimentId, quoteVersion: quote.quoteVersion, draftVersion: quote.draftVersion, source: quote.source } }] },
-    }]);
+      aiTrace: { source: 'rule', reason: `EXPRESS_BASIC_${quote.source}_QUOTE_SYNC`, architecture: 'EXPRESS_BASIC', replySource: 'RULE_BASE', intent: 'INQUIRY', elapsedMs: 0, steps: [{ node: 'quote_workflow_sync', status: 'ok', reason: 'SESSION_DRAFT_VERSION_AND_QUOTE_DEDUPLICATED', detail: { experimentId: identity.experimentId, sessionId: identity.sessionId, quoteVersion: quote.quoteVersion, draftVersion: quote.draftVersion, source: quote.source } }] },
+    }] : previous);
   };
 
   const handleConfirmOrder = async () => {
@@ -427,7 +465,7 @@ export default function App() {
               key={experimentId}
               experimentId={experimentId}
               state={expressBasicView}
-              onDraftUpdate={(next) => setExpressBasicView((previous) => ({ ...previous, ...next }))}
+              onDraftUpdate={handleExperimentDraftUpdate}
               onReset={resetExperimentSession}
               onQuoteAvailable={handleExpressBasicQuoteAvailable}
             /></PanelErrorBoundary>

@@ -325,7 +325,7 @@ test('Express Basic collection sends a fixed summary without notifying Ops or pr
     assert.equal(db.queryCount(), 0);
 
     acknowledgeFlowDelivery(session, first.deliveryTransition);
-    assert.equal(session.status, 'CLOSED');
+    assert.equal(session.status, 'ACTIVE');
     assert.equal(sent.length, 0);
   } finally {
     db.restore();

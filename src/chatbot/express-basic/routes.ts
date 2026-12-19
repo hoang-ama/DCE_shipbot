@@ -5,11 +5,22 @@ import { getDraft, getDraftVersion } from './draft';
 import { ensureConversationControl, pauseForGeminiFailure } from '../conversation/control';
 import { buildGeminiFailureReply } from './failure-reply';
 import { acknowledgeFlowDelivery, getCurrentRoute } from './flow';
+import { buildPublicQuoteHistory } from './pricing/service';
+import { zaloQuoteWorkflow } from './quote-workflow/zalo';
+import type { QuoteWorkflowService } from './quote-workflow/service';
+import type { ExpressBasicSession } from './types';
 
-export const expressBasicRouter = Router();
 const EXPERIMENT_ID = /^[a-zA-Z0-9_-]{1,100}$/u;
 
-expressBasicRouter.get('/api/express-basic/session/:experimentId', async (req, res) => {
+export function createExpressBasicRouter(dependencies: {
+  quoteWorkflow?: QuoteWorkflowService;
+  processExpressBasic?: typeof processExpressBasic;
+} = {}) {
+const router = Router();
+const quoteWorkflow = dependencies.quoteWorkflow || zaloQuoteWorkflow;
+const processDraft = dependencies.processExpressBasic || processExpressBasic;
+
+router.get('/api/express-basic/session/:experimentId', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const experimentId = req.params.experimentId;
   if (!EXPERIMENT_ID.test(experimentId)) return res.status(400).json({ error: 'INVALID_EXPERIMENT_ID' });
@@ -19,6 +30,8 @@ expressBasicRouter.get('/api/express-basic/session/:experimentId', async (req, r
     return withSessionLock(session.sessionId, () => {
       if (getExperimentSession(experimentId) !== session || !isCurrentSession(session)) return res.status(404).json({ error: 'SESSION_NOT_FOUND' });
       return res.json({
+        experimentId,
+        sessionId: session.sessionId,
         status: session.status,
         version: getDraftVersion(session),
         draft: getDraft(session),
@@ -28,23 +41,28 @@ expressBasicRouter.get('/api/express-basic/session/:experimentId', async (req, r
         closed: session.status === 'CLOSED',
         intent: session.lastIntent || null,
         validation: validateShippingCollectionDraft(session.draft, session.pendingUpdateIssues),
-        quoteHistory: [],
+        quoteHistory: buildPublicQuoteHistory(session),
         aiTrace: { source: 'rule', reason: 'EXPRESS_BASIC_DRAFT_READ', architecture: 'EXPRESS_BASIC', elapsedMs: 0, steps: [{ node: 'draft_read', status: 'ok', reason: 'INTERNAL_CONTEXT_PANEL_POLL', detail: { draftVersion: session.draftVersion } }] },
       });
     });
   });
 });
 
-expressBasicRouter.post('/api/express-basic/session/reset', async (req, res) => {
+router.post('/api/express-basic/session/reset', async (req, res) => {
   const body: unknown = req.body;
   if (!body || typeof body !== 'object' || Array.isArray(body)) return res.status(400).json({ error: 'INVALID_PAYLOAD' });
   const experimentId = (body as Record<string, unknown>).experimentId;
   if (typeof experimentId !== 'string' || !EXPERIMENT_ID.test(experimentId)) return res.status(400).json({ error: 'INVALID_EXPERIMENT_ID' });
-  await withExperimentSessionLock(experimentId, () => resetExperimentSession(experimentId));
+  const oldSessionId = await withExperimentSessionLock(experimentId, async () => {
+    const session = getExperimentSession(experimentId);
+    await resetExperimentSession(experimentId);
+    return session?.sessionId;
+  });
+  if (oldSessionId) await quoteWorkflow.cancel(oldSessionId, 'WEB_SESSION_RESET');
   return res.json({ ok: true });
 });
 
-expressBasicRouter.post('/api/express-basic/playground', async (req, res) => {
+router.post('/api/express-basic/playground', async (req, res) => {
   const receivedAt = Date.now();
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -61,13 +79,20 @@ expressBasicRouter.post('/api/express-basic/playground', async (req, res) => {
   const experimentId = value.experimentId;
   const messageId = typeof value.messageId === 'string' ? value.messageId : undefined;
   try {
-    const result = await withExperimentSessionLock(experimentId, async () => {
+    const outcome = await withExperimentSessionLock(experimentId, async () => {
       const session = getOrCreateSession(experimentId);
-      return withSessionLock(session.sessionId, async () => {
+      let workflowSession: ExpressBasicSession | undefined = session;
+      let workflowCancelSessionId: string | undefined;
+      let workflowShouldUpdate = false;
+      const result = await withSessionLock(session.sessionId, async () => {
       if (getExperimentSession(experimentId) !== session || !isCurrentSession(session)) throw new Error('EXPRESS_SESSION_SUPERSEDED');
       if (messageId) {
         const cached = getExperimentIdempotentResult(experimentId, messageId);
-        if (cached) return cached;
+        if (cached) {
+          if (session.isPaused) workflowCancelSessionId = session.sessionId;
+          else workflowShouldUpdate = true;
+          return cached;
+        }
       }
       const working = structuredClone(session);
       ensureConversationControl(working);
@@ -91,10 +116,11 @@ expressBasicRouter.post('/api/express-basic/playground', async (req, res) => {
           aiTrace: { source: 'rule' as const, reason: 'GEMINI_FAILURE_SESSION_LOCKED', architecture: 'EXPRESS_BASIC', replySource: 'RULE_BASE' as const, elapsedMs: 0, steps: [{ node: 'session_control', status: 'skip' as const, reason: 'GEMINI_FAILURE_SESSION_LOCKED', detail: { isPaused: true, pauseReason: working.pauseReason } }] },
         };
         if (messageId) storeExperimentIdempotentResult(experimentId, messageId, pausedResult);
+        workflowCancelSessionId = session.sessionId;
         console.info(`[EXPRESS_BASIC_WEB_PAUSED_SKIP] experiment=${experimentId} reason=${working.pauseReason}`);
         return pausedResult;
       }
-      const processed = await processExpressBasic(working, value.message as string, undefined, { receivedAt });
+      const processed = await processDraft(working, value.message as string, undefined, { receivedAt, channel: 'WEB_TEST' });
       if (processed.geminiFailureCode) {
         working.history.push({ role: 'user', content: value.message as string });
         if (working.history.length > 40) working.history.splice(0, working.history.length - 40);
@@ -112,6 +138,7 @@ expressBasicRouter.post('/api/express-basic/playground', async (req, res) => {
         processed.reply = delivery.sent ? fallbackReply : '';
         processed.paused = true;
         processed.suppressed = !delivery.sent;
+        workflowCancelSessionId = session.sessionId;
         console.warn(`[EXPRESS_BASIC_WEB_GEMINI_FAILURE] experiment=${experimentId} code=${processed.geminiFailureCode} fallback=${delivery.sent ? 'RETURNED' : 'NOT_RETURNED'}`);
         if (messageId) storeExperimentIdempotentResult(experimentId, messageId, processed);
         return processed;
@@ -123,15 +150,36 @@ expressBasicRouter.post('/api/express-basic/playground', async (req, res) => {
         processed.closed = working.status === 'CLOSED';
         processed.aiTrace?.steps.push({ node: processed.deliveryTransition?.type === 'SUMMARY' ? 'summary_delivery' : 'quote_delivery', status: 'info', reason: processed.deliveryTransition ? 'WEB_TEST_RESPONSE_ACKNOWLEDGED' : 'NO_FLOW_TRANSITION', detail: { channel: 'WEB_TEST', deliveryTransition: processed.deliveryTransition?.type ?? null, route: processed.route, stage: processed.stage } });
       }
-      if (processed.newOrder) replaceClosedSessionWithNewOrder(session, working);
-      else commitSessionChanges(session, working);
+      if (processed.newOrder) {
+        workflowCancelSessionId = session.sessionId;
+        workflowSession = replaceClosedSessionWithNewOrder(session, working);
+        workflowShouldUpdate = true;
+      } else {
+        commitSessionChanges(session, working);
+        workflowShouldUpdate = !session.isPaused;
+        if (session.isPaused) workflowCancelSessionId = session.sessionId;
+      }
       if (messageId) storeExperimentIdempotentResult(experimentId, messageId, processed);
       return processed;
       });
+      return {
+        result,
+        workflowSession,
+        workflowCancelSessionId,
+        workflowShouldUpdate,
+        responseSessionId: workflowSession?.sessionId || getExperimentSession(experimentId)?.sessionId,
+      };
     });
-    return res.status(200).json(result);
+    if (outcome.workflowCancelSessionId) await quoteWorkflow.cancel(outcome.workflowCancelSessionId, 'WEB_SESSION_REPLACED_OR_PAUSED');
+    if (outcome.workflowSession && outcome.workflowShouldUpdate) await quoteWorkflow.updateDraft(outcome.workflowSession);
+    return res.status(200).json({ ...outcome.result, experimentId, sessionId: outcome.responseSessionId });
   } catch (error) {
     console.error('[Express Basic Playground]', error instanceof Error ? error.message : 'request failed');
     return res.status(500).json({ error: 'EXPRESS_BASIC_REQUEST_FAILED' });
   }
 });
+
+return router;
+}
+
+export const expressBasicRouter = createExpressBasicRouter();

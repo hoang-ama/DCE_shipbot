@@ -2,7 +2,7 @@ import type { ExpressBasicDeliveryTransition, ExpressBasicFlowState, ExpressBasi
 import { getCurrentValidation, getValidCurrentQuote } from './pricing/service';
 
 export function createInitialFlow(): ExpressBasicFlowState {
-  return { stage: 'COLLECTING_SHIPPING', confirmationVersion: null, confirmedShippingVersion: null, acceptedQuoteVersion: null };
+  return { stage: 'COLLECTING_SHIPPING', confirmationVersion: null, confirmedShippingVersion: null, acceptedQuoteVersion: null, summaryDeliveredVersion: null };
 }
 
 export function ensureFlow(session: ExpressBasicSession): ExpressBasicFlowState {
@@ -26,6 +26,7 @@ export function resetShippingFlow(session: ExpressBasicSession): void {
   flow.confirmationVersion = null;
   flow.confirmedShippingVersion = null;
   flow.acceptedQuoteVersion = null;
+  flow.summaryDeliveredVersion = null;
 }
 
 export function canCollectContacts(session: ExpressBasicSession): boolean {
@@ -58,7 +59,7 @@ export function acknowledgeFlowDelivery(session: ExpressBasicSession, transition
   if (transition.type === 'SUMMARY') {
     if (flow.stage !== 'SUMMARY_PENDING') return;
     flow.stage = 'COMPLETED';
-    session.status = 'CLOSED';
+    flow.summaryDeliveredVersion = transition.draftVersion;
     return;
   }
   const validation = getCurrentValidation(session);
