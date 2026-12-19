@@ -117,7 +117,7 @@ test('GE2 receives alternative address detail requirements and current draft des
 
 test('GE2 prompt delegates address detail policy to requirements and resets prior clarification against current draft', () => {
   assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /currentDraft theo requirements/u);
-  assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /không hỏi lại thông tin đã được đáp ứng, kể cả khi history từng yêu cầu/u);
+  assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /Không hỏi lại thông tin đã được đáp ứng, kể cả khi history từng yêu cầu/u);
   assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /không bắt buộc thêm phường\/xã hoặc quận\/huyện/u);
   assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /Không tự bổ sung hoặc xác minh địa danh/u);
   assert.match(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, /không xác định lại tỉnh\/thành phố/u);

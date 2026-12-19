@@ -366,7 +366,7 @@ test('GE2 checks both changed text addresses together and only failing detail bl
     } }, detail: {} };
   });
   assert.deepEqual(Object.keys(finalInput.requirements).sort(), ['destination', 'pickup']);
-  assert.equal(finalInput.requirements.pickup[0], 'Địa chỉ tối thiểu đạt cấp phường/xã; chấp nhận địa danh cụ thể hơn dù không nêu phường/xã. Không tự bịa, không xác minh địa danh.');
+  assert.equal(finalInput.requirements.pickup[0], 'Địa chỉ đủ chi tiết nếu có phường/xã, đơn vị hành chính tương đương hoặc thông tin cụ thể hơn như thôn, xóm, ngõ, số nhà kèm tên đường, tòa nhà hoặc địa điểm cụ thể. Không bắt buộc có phường/xã nếu đã đủ chi tiết. Không tự bịa, không xác minh địa danh.');
   assert.deepEqual(finalInput.rejectedFields.filter((issue: any) => ['pickup', 'destination'].includes(issue.field)), []);
   assert.equal(result.draft.addressResolution?.pickup?.detailValidation?.status, 'VALID');
   assert.equal(result.draft.addressResolution?.destination?.detailValidation?.status, 'NEEDS_CLARIFICATION');
@@ -388,7 +388,7 @@ test('GE2 detail success does not clear a backend missing-city issue', async () 
     return { value: { reply: 'Anh/chị vui lòng bổ sung tỉnh/thành phố ạ.', addressValidation: { pickup: true } }, detail: {} };
   });
   assert.deepEqual(requirements.pickup, [
-    'Địa chỉ tối thiểu đạt cấp phường/xã; chấp nhận địa danh cụ thể hơn dù không nêu phường/xã. Không tự bịa, không xác minh địa danh.',
+    'Địa chỉ đủ chi tiết nếu có phường/xã, đơn vị hành chính tương đương hoặc thông tin cụ thể hơn như thôn, xóm, ngõ, số nhà kèm tên đường, tòa nhà hoặc địa điểm cụ thể. Không bắt buộc có phường/xã nếu đã đủ chi tiết. Không tự bịa, không xác minh địa danh.',
     'Chưa xác định được tỉnh/thành phố.',
   ]);
   assert.equal(result.draft.addressResolution?.pickup?.detailValidation?.status, 'VALID');
