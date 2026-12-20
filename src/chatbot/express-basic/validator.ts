@@ -1,5 +1,5 @@
 import type { FormValidationIssue, WeightUnit } from '../../modules/forms/express/types';
-import type { ExpressBasicAnalysis, ExpressContactAnalysis, ExpressShippingAnalysis, PriceAcceptance, ShippingConfirmationDecision } from './types';
+import type { ExpressBasicAnalysis, ExpressBasicReplyAction, ExpressContactAnalysis, ExpressShippingAnalysis, PriceAcceptance, ShippingConfirmationDecision } from './types';
 
 type JsonRecord = Record<string, unknown>;
 export type IgnoredGeminiField = Pick<FormValidationIssue, 'field' | 'code' | 'message'>;
@@ -171,7 +171,7 @@ export function validateConversationAnalysis(value: unknown): ExpressBasicAnalys
   if (!isRecord(value)) throw new Error('EXPRESS_BASIC_RESULT_NOT_OBJECT');
 
   const ignoredFields: IgnoredGeminiField[] = [];
-  ignoreUnknownKeys(value, ['fields', 'unresolvedFields', 'requestQuote', 'stopRequested', 'spamAssessment', 'reply'], '', ignoredFields);
+  ignoreUnknownKeys(value, ['fields', 'unresolvedFields', 'requestQuote', 'stopRequested', 'spamAssessment', 'replyAction', 'reply'], '', ignoredFields);
 
   const fields = isRecord(value.fields) ? value.fields : {};
   if (!isRecord(value.fields)) ignore(ignoredFields, 'fields', 'INVALID_FIELDS_OBJECT');
@@ -209,10 +209,23 @@ export function validateConversationAnalysis(value: unknown): ExpressBasicAnalys
   if (value.requestQuote !== undefined && typeof value.requestQuote !== 'boolean') ignore(ignoredFields, 'requestQuote', 'INVALID_BOOLEAN');
   const stopRequested = typeof value.stopRequested === 'boolean' ? value.stopRequested : false;
   if (value.stopRequested !== undefined && typeof value.stopRequested !== 'boolean') ignore(ignoredFields, 'stopRequested', 'INVALID_BOOLEAN');
-  const reply = typeof value.reply === 'string' && value.reply.length <= 2_000 ? value.reply : '';
-  if (value.reply !== undefined && (typeof value.reply !== 'string' || value.reply.length > 2_000)) ignore(ignoredFields, 'reply', 'INVALID_REPLY');
+  let replyAction: ExpressBasicReplyAction = 'CONTINUE';
+  if (value.replyAction !== undefined) {
+    if (value.replyAction === 'CONTINUE' || value.replyAction === 'SILENT' || value.replyAction === 'ACKNOWLEDGE') replyAction = value.replyAction;
+    else ignore(ignoredFields, 'replyAction', 'INVALID_REPLY_ACTION');
+  }
+  let reply: string | null = null;
+  if (replyAction === 'ACKNOWLEDGE') {
+    if (typeof value.reply === 'string' && value.reply.trim() && value.reply.length <= 2_000) reply = value.reply.trim();
+    else {
+      if (value.reply !== undefined) ignore(ignoredFields, 'reply', 'INVALID_REPLY');
+      replyAction = 'CONTINUE';
+    }
+  } else if (value.reply !== undefined && value.reply !== null) {
+    ignore(ignoredFields, 'reply', 'REPLY_REQUIRES_ACKNOWLEDGE');
+  }
 
-  return { fields: outputFields, unresolvedFields, requestQuote, stopRequested, spamAssessment: { isSpam, reason: spamReason }, reply, ...(ignoredFields.length ? { ignoredFields } : {}) };
+  return { fields: outputFields, unresolvedFields, requestQuote, stopRequested, spamAssessment: { isSpam, reason: spamReason }, replyAction, reply, ...(ignoredFields.length ? { ignoredFields } : {}) };
 }
 
 export function validateFinalResponse(value: unknown): { reply: string } {
@@ -225,7 +238,7 @@ export function validateShippingAnalysis(value: unknown): ExpressShippingAnalysi
   const fields = isRecord(value.fields) ? value.fields : {};
   const allowedFields = ['pickup', 'destination', 'items', 'deliveryTime', 'notes'];
   const ignored: IgnoredGeminiField[] = [];
-  ignoreUnknownKeys(value, ['fields', 'unresolvedFields', 'requestQuote', 'stopRequested', 'spamAssessment'], '', ignored);
+  ignoreUnknownKeys(value, ['fields', 'unresolvedFields', 'requestQuote', 'stopRequested', 'spamAssessment', 'replyAction', 'reply'], '', ignored);
   ignoreUnknownKeys(fields, allowedFields, 'fields', ignored);
   const normalized = validateConversationAnalysis({
     ...value,
@@ -233,7 +246,8 @@ export function validateShippingAnalysis(value: unknown): ExpressShippingAnalysi
       senderName: null, senderPhone: null, receiverName: null, receiverPhone: null,
       ...Object.fromEntries(allowedFields.filter((key) => key in fields).map((key) => [key, fields[key]])),
     },
-    reply: '',
+    replyAction: value.replyAction,
+    reply: value.reply,
   });
   const priorIgnored = normalized.ignoredFields || [];
   const ignoredFields = [...ignored, ...priorIgnored.filter((item) => !['fields.senderName', 'fields.senderPhone', 'fields.receiverName', 'fields.receiverPhone'].includes(item.field))];
@@ -243,6 +257,8 @@ export function validateShippingAnalysis(value: unknown): ExpressShippingAnalysi
     requestQuote: normalized.requestQuote,
     stopRequested: normalized.stopRequested,
     spamAssessment: normalized.spamAssessment,
+    replyAction: normalized.replyAction,
+    reply: normalized.reply,
     ...(ignoredFields.length ? { ignoredFields } : {}),
   };
 }

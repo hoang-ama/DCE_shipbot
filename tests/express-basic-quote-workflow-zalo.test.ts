@@ -11,7 +11,9 @@ import { createZaloQuoteWorkflowService } from '../src/chatbot/express-basic/quo
 import { createQuoteWorkflowService, QUOTE_WORKFLOW_WAIT_MS } from '../src/chatbot/express-basic/quote-workflow/service';
 import type { QuoteWorkflowDelivery, QuoteWorkflowState } from '../src/chatbot/express-basic/quote-workflow/types';
 import type { ExpressBasicSession, ExpressSessionOwner } from '../src/chatbot/express-basic/types';
-import type { processExpressBasic } from '../src/chatbot/express-basic/service';
+import { processExpressBasic } from '../src/chatbot/express-basic/service';
+import { EXPRESS_BASIC_GEMINI_1_SYSTEM } from '../src/chatbot/express-basic/prompt';
+import type { ModelCall } from '../src/chatbot/services/gemini-client';
 import { databaseState } from '../src/database/connection';
 
 function readySession(id: string): ExpressBasicSession {
@@ -300,6 +302,78 @@ test('Zalo controller activates the workflow only after committing a complete Dr
     databaseState.dbPool = previousDbPool;
     if (previousLive === undefined) delete process.env.ZALO_TEST_OPEN;
     else process.env.ZALO_TEST_OPEN = previousLive;
+    zaloUserSessions.delete(user);
+    inMemoryCustomers.delete(user);
+    clearExpressBasicSessionsForTests();
+    saveSessionsCache();
+  }
+});
+
+test('a silent customer turn during an active quote workflow does not cancel or restart it', async () => {
+  const user = `reply-action-workflow-${Date.now()}`;
+  const nowIso = new Date().toISOString();
+  const previousDbPool = databaseState.dbPool;
+  const previousTestOpen = process.env.ZALO_TEST_OPEN;
+  process.env.ZALO_TEST_OPEN = 'false';
+  databaseState.dbPool = { query: async () => ({ rows: [] }) } as never;
+  inMemoryCustomers.set(user, {
+    user_id: user, name: 'Reply action workflow test', phone: '', address: '', avatar: '', order_count: 0,
+    first_interaction: nowIso, last_interaction: nowIso, last_message: '', shipping_info: {},
+  });
+  const { session: chatSession } = ensureActiveChatSession(user, { initialInfo: {} });
+  const owner: ExpressSessionOwner = {
+    channel: 'ZALO', mode: 'NORMAL', oaId: 'reply-action-oa', customerId: user,
+    recipientUserId: user, conversationSessionId: chatSession.sessionId || '',
+  };
+  const expressSession = getOrCreateZaloSession(owner, [user]).session;
+  expressSession.draft.pickup = 'Số 1 Đại Cồ Việt, Hà Nội';
+  expressSession.draft.destination = '20 Bạch Đằng, Đà Nẵng';
+  expressSession.draft.deliveryTime = 'Sáng mai';
+  expressSession.draft.items = [{ id: 'workflow-item', name: 'Hồ sơ', quantity: 1, weight: 1, weightUnit: 'kg', dimensions: null }];
+  expressSession.draft.addressResolution = {
+    pickup: { rawAddress: expressSession.draft.pickup, normalizedAddress: expressSession.draft.pickup, city: 'Hà Nội', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'VALID', requirement: '', address: expressSession.draft.pickup } },
+    destination: { rawAddress: expressSession.draft.destination, normalizedAddress: expressSession.draft.destination, city: 'Đà Nẵng', status: 'RESOLVED', source: 'TEST', detailValidation: { status: 'VALID', requirement: '', address: expressSession.draft.destination } },
+  };
+  expressSession.draftVersion = 1;
+  const stores = { load: () => [] as QuoteWorkflowState[], save: () => undefined };
+  const notices: string[] = [];
+  const workflow = createQuoteWorkflowService({
+    store: stores,
+    sessions: { get: getSession, isCurrent: (session) => isCurrentSession(session) },
+    listOps: async () => ['mock-ops'], listSuppliers: async () => ['mock-supplier'],
+    send: async (delivery) => { notices.push(delivery.recipient); return true; },
+    createQuote: () => ({ reply: 'Mock quote' }),
+  });
+  let customerSends = 0;
+  const ge1: ModelCall = async (system) => {
+    assert.equal(system, EXPRESS_BASIC_GEMINI_1_SYSTEM);
+    return { value: {
+      fields: { pickup: null, destination: null, items: null, deliveryTime: null, notes: null },
+      unresolvedFields: [], requestQuote: false, stopRequested: false,
+      spamAssessment: { isSpam: false, reason: 'thanks' }, replyAction: 'SILENT', reply: null,
+    }, detail: {} };
+  };
+  try {
+    await workflow.activate(expressSession);
+    assert.equal(workflow.get(expressSession.sessionId)?.status, 'WAITING_OPS');
+    const beforeVersion = expressSession.draftVersion;
+    await handleZaloConversationEvent({
+      event_name: 'user_send_text', user_id_by_app: user, sender: { id: user }, recipient: { id: 'reply-action-oa' },
+      message: { msg_id: `reply-action-message-${user}`, text: 'Cảm ơn em nhé.' },
+    }, {}, {
+      quoteWorkflow: workflow,
+      sendChatbotReply: async () => { customerSends += 1; return true; },
+      processExpressBasic: (async (working, message, _call, options) => processExpressBasic(working, message, ge1, options)) as typeof processExpressBasic,
+    });
+    assert.equal(customerSends, 0);
+    assert.equal(expressSession.draftVersion, beforeVersion);
+    assert.equal(expressSession.status, 'ACTIVE');
+    assert.equal(workflow.get(expressSession.sessionId)?.status, 'WAITING_OPS');
+    assert.deepEqual(notices, ['OPS']);
+  } finally {
+    databaseState.dbPool = previousDbPool;
+    if (previousTestOpen === undefined) delete process.env.ZALO_TEST_OPEN;
+    else process.env.ZALO_TEST_OPEN = previousTestOpen;
     zaloUserSessions.delete(user);
     inMemoryCustomers.delete(user);
     clearExpressBasicSessionsForTests();

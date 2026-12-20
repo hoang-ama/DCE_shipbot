@@ -59,7 +59,7 @@ function analysisWithTime(deliveryTime: string | null): ExpressBasicAnalysis {
   return {
     fields: { pickup: null, destination: null, items: null, deliveryTime, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null },
     unresolvedFields: [], requestQuote: false, stopRequested: false,
-    spamAssessment: { isSpam: false, reason: 'test' }, reply: 'Đã nhận thông tin.',
+    spamAssessment: { isSpam: false, reason: 'test' }, replyAction: 'CONTINUE', reply: null,
   };
 }
 

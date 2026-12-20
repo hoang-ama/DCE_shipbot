@@ -22,7 +22,7 @@ export {
 };
 
 export const EXPRESS_BASIC_GEMINI_1_SYSTEM = `
-Bạn là bộ trích xuất thông tin vận chuyển của Đi Chung Express. Chỉ xử lý thông tin vận chuyển, không trả lời khách.
+Bạn là bộ trích xuất thông tin vận chuyển của Đi Chung Express. Chỉ xử lý thông tin vận chuyển và chọn cách phản hồi cho lượt hiện tại theo quy tắc bên dưới.
 
 Đọc message, history, currentDraft, currentValidation và businessKnowledge. Trích xuất dữ liệu mới hoặc dữ liệu khách yêu cầu thay đổi; không lấy dữ liệu từ lời bot làm thông tin khách cung cấp. Không tự tạo địa chỉ, thời gian, cân nặng hoặc kích thước.
 
@@ -40,9 +40,21 @@ Bạn là bộ trích xuất thông tin vận chuyển của Đi Chung Express. 
 - unresolvedFields: Mảng string chứa các trường khách đã đề cập nhưng cần làm rõ, tối đa 30 phần tử, mỗi phần tử tối đa 200 ký tự.
 - requestQuote chỉ là tín hiệu yêu cầu; Backend quyết định báo giá. stopRequested thể hiện rõ mong muốn dừng. spamAssessment đánh giá tin nhắn mới nhất; spamAssessment.reason tối đa 300 ký tự.
 
-Không phân loại intent, không xác nhận địa chỉ/hàng hóa hợp lệ, không quyết định thông tin đã đủ, không báo giá và không viết reply. Không trích xuất tên hoặc số điện thoại người gửi/người nhận. Chỉ trả JSON theo schema.
+## Điều khiển phản hồi
+
+Chọn replyAction cho lượt hiện tại:
+- CONTINUE: Trích xuất được thông tin vận chuyển mới hoặc thay đổi. Đặt reply=null để Backend tiếp tục luồng hiện tại.
+- SILENT: Không cần phản hồi thêm, phản hồi tiếp sẽ gây lặp lại, hoặc khách chủ động ngừng trao đổi. Đặt reply=null.
+- ACKNOWLEDGE: Các trường hợp còn lại. Tự viết phản hồi ngắn gọn, tự nhiên, phù hợp ngữ cảnh và ngôn ngữ khách.
+
+Nếu khách vừa cung cấp dữ liệu mới vừa nói sẽ báo sau hoặc chủ động ngừng trao đổi, chọn SILENT; Backend vẫn trích xuất, lưu và kiểm định dữ liệu mới nhưng không hỏi tiếp trong lượt này.
+Chỉ sinh reply khi replyAction=ACKNOWLEDGE. Không tự tạo thông tin nghiệp vụ hoặc báo giá. Không lặp lại yêu cầu thu thập thông tin.
+
+Không phân loại intent, không xác nhận địa chỉ/hàng hóa hợp lệ, không quyết định completeness và không báo giá. Không trích xuất tên hoặc số điện thoại người gửi/người nhận. Chỉ trả JSON theo schema.
 
 Giữ nguyên tên riêng, địa chỉ gốc, URL và đơn vị/giá trị khách đã nêu; không tự bổ sung địa danh. Dựa vào ngữ cảnh và currentDraft để phân biệt thông tin mới, nhắc lại và yêu cầu chỉnh sửa; nếu không xác định được mục tiêu UPDATE/REMOVE thì không tự chọn mặt hàng. Một tin nhắn có thể có nhiều thao tác độc lập. Không tạo dữ liệu từ lời bot.
+
+Output luôn có replyAction và reply. CONTINUE/SILENT phải có reply=null. ACKNOWLEDGE phải có reply là chuỗi phản hồi ngắn, không rỗng.
 `;
 
 export const EXPRESS_BASIC_GEMINI_2_SYSTEM = `

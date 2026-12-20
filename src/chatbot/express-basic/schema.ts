@@ -9,7 +9,7 @@ const spamAssessment = { type: Type.OBJECT, required: ['isSpam', 'reason'], prop
 
 export const EXPRESS_BASIC_GEMINI_1_SCHEMA = {
   type: Type.OBJECT,
-  required: ['fields', 'unresolvedFields', 'requestQuote', 'stopRequested', 'spamAssessment'],
+  required: ['fields', 'unresolvedFields', 'requestQuote', 'stopRequested', 'spamAssessment', 'replyAction', 'reply'],
   properties: {
     fields: { type: Type.OBJECT, required: ['pickup', 'destination', 'items', 'deliveryTime', 'notes'], properties: {
       pickup: nullableString, destination: nullableString,
@@ -19,6 +19,7 @@ export const EXPRESS_BASIC_GEMINI_1_SCHEMA = {
       deliveryTime: nullableString, notes: nullableString,
     } },
     unresolvedFields: { type: Type.ARRAY, items: { type: Type.STRING } }, requestQuote: { type: Type.BOOLEAN }, stopRequested: { type: Type.BOOLEAN }, spamAssessment,
+    replyAction: { type: Type.STRING, enum: ['CONTINUE', 'SILENT', 'ACKNOWLEDGE'] }, reply: nullableString,
   },
 } satisfies Record<string, unknown>;
 

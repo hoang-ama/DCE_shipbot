@@ -20,10 +20,14 @@ test('playground endpoint isolates experiments, deduplicates message IDs and has
   let calls = 0;
   (geminiState as any).ai = { models: { generateContent: async ({ contents }: { contents: string }) => {
     calls++;
-    const result = {
+    const result = contents.includes('Cảm ơn em nhé.') ? {
       fields: { pickup: null, destination: null, items: null, deliveryTime: null, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null },
       unresolvedFields: [], requestQuote: false, stopRequested: false,
-      spamAssessment: { isSpam: false, reason: 'normal test message' }, reply: 'Chào anh/chị! Em có thể hỗ trợ gì ạ?',
+      spamAssessment: { isSpam: false, reason: 'thanks' }, replyAction: 'SILENT', reply: null,
+    } : {
+      fields: { pickup: null, destination: null, items: null, deliveryTime: null, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null },
+      unresolvedFields: [], requestQuote: false, stopRequested: false,
+      spamAssessment: { isSpam: false, reason: 'normal test message' }, replyAction: 'CONTINUE', reply: null,
     };
     return { text: JSON.stringify(result), usageMetadata: { promptTokenCount: 8, candidatesTokenCount: 4, totalTokenCount: 12 } };
   } } };
@@ -42,11 +46,15 @@ test('playground endpoint isolates experiments, deduplicates message IDs and has
     const other = await (await request('experiment-b', 'different-id', 'Chào bạn')).json();
     const formSession = await (await request('experiment-form', 'form-message-id', 'Chào bạn')).json();
     const repeatedFormOffer = await (await request('experiment-form', 'form-message-id', 'Chào bạn')).json();
+    const silentReply = await (await request('experiment-silent', 'silent-message-id', 'Cảm ơn em nhé.')).json();
     assert.deepEqual(first, duplicate);
     assert.deepEqual(formSession, repeatedFormOffer);
     assert.equal(formSession.formSent, false);
     assert.equal(formSession.formPath, null);
-    assert.equal(calls, 6); // Each non-duplicate incomplete turn uses Gemini 1 then Gemini 2.
+    assert.equal(calls, 7); // Four non-duplicate incomplete turns use two calls, SILENT uses only GE1.
+    assert.equal(silentReply.reply, '');
+    assert.equal(silentReply.closed, false);
+    assert.deepEqual(getExperimentSession('experiment-silent')?.history.map((entry) => entry.role), ['user']);
     assert.equal(first.draft.pickup, '');
     assert.equal(other.draft.pickup, '');
     assert.equal(other.draft.destination, '');

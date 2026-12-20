@@ -56,7 +56,7 @@ test('active Express Basic collection uses verified province fallback and summar
       receiverName: null, receiverPhone: null, notes: null,
     },
     unresolvedFields: [], requestQuote: false, stopRequested: false,
-    spamAssessment: { isSpam: false, reason: 'normal delivery request' }, reply: '',
+    spamAssessment: { isSpam: false, reason: 'normal delivery request' }, replyAction: 'CONTINUE', reply: null,
   };
   const calls: string[] = [];
   const model: ModelCall = async (system, input) => {

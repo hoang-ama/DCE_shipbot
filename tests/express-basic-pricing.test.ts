@@ -57,7 +57,7 @@ async function withFormsServer(run: (base: string) => Promise<void>) {
   finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
 }
 
-const analysis = (_legacyLabel: string, reply = '', fields: ExpressBasicAnalysis['fields'] = { pickup: null, destination: null, items: null, deliveryTime: null, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null }): ExpressBasicAnalysis => ({ fields, unresolvedFields: [], requestQuote: false, stopRequested: false, reply, spamAssessment: { isSpam: false, reason: 'valid test message' } });
+const analysis = (_legacyLabel: string, _reply = '', fields: ExpressBasicAnalysis['fields'] = { pickup: null, destination: null, items: null, deliveryTime: null, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null }): ExpressBasicAnalysis => ({ fields, unresolvedFields: [], requestQuote: false, stopRequested: false, replyAction: 'CONTINUE', reply: null, spamAssessment: { isSpam: false, reason: 'valid test message' } });
 
 test('incomplete draft is not priced', () => {
   clearExpressBasicSessionsForTests();

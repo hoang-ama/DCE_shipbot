@@ -116,7 +116,7 @@ test('chat updates the same draft with stable item identity and the form reads i
   const token = ensureFormToken(session);
   const addChatItem: ExpressBasicAnalysis = {
     fields: { pickup: null, destination: null, deliveryTime: null, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null, items: [{ operationId: 'add-book', operation: 'ADD', id: null, name: 'Sách', quantity: 1, weight: 2, weightUnit: 'kg', dimensions: null }] },
-    unresolvedFields: [], requestQuote: false, stopRequested: false, reply: '', spamAssessment: { isSpam: false, reason: 'provides shipping information' },
+    unresolvedFields: [], requestQuote: false, stopRequested: false, replyAction: 'CONTINUE', reply: null, spamAssessment: { isSpam: false, reason: 'provides shipping information' },
   };
   const result = await processExpressBasic(session, '2 kg sách', async (_system, input) => {
     if ((input as any).message) return { value: addChatItem, detail: {} };

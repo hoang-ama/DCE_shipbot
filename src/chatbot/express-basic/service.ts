@@ -216,7 +216,7 @@ function toShippingAnalysis(value: ExpressShippingAnalysis): ExpressBasicAnalysi
   return {
     fields: { ...value.fields, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null },
     unresolvedFields: value.unresolvedFields, requestQuote: value.requestQuote, stopRequested: value.stopRequested,
-    spamAssessment: value.spamAssessment, reply: '', ...(value.ignoredFields ? { ignoredFields: value.ignoredFields } : {}),
+    spamAssessment: value.spamAssessment, replyAction: value.replyAction, reply: value.reply, ...(value.ignoredFields ? { ignoredFields: value.ignoredFields } : {}),
   };
 }
 
@@ -403,7 +403,8 @@ async function processExpressBasicCollection(
     reply: string, validation: FormValidationResult, replySource: NonNullable<AITrace['replySource']>,
     source: AITrace['source'], intent: ExpressBasicResponse['intent'], transition?: ExpressBasicResponse['deliveryTransition'], reason = 'SHIPPING_COLLECTION_RESPONSE',
   ): ExpressBasicResponse => {
-    session.history.push({ role: 'user', content: message }, { role: 'model', content: reply });
+    session.history.push({ role: 'user', content: message });
+    if (reply.trim()) session.history.push({ role: 'model', content: reply });
     if (session.history.length > 40) session.history.splice(0, session.history.length - 40);
     session.updatedAt = Date.now();
     const elapsedMs = Date.now() - startedAt;
@@ -416,6 +417,13 @@ async function processExpressBasicCollection(
       spamAssessment,
       aiTrace: { source, reason, architecture: 'EXPRESS_BASIC', replySource, ...metrics(tokenTotals), elapsedMs, steps },
     };
+  };
+  const finishReplyAction = (replyAction: ExpressShippingAnalysis['replyAction'], replyText: string | null, validation: FormValidationResult): ExpressBasicResponse => {
+    const acknowledge = replyAction === 'ACKNOWLEDGE';
+    const reply = acknowledge ? replyText || '' : '';
+    session.lastValidation = validation;
+    steps.push({ node: 'ge1_reply_action', status: 'info', reason: replyAction, detail: { replyProduced: Boolean(reply), gemini2ReplySuppressed: true } });
+    return finish(reply, validation, acknowledge ? 'GEMINI' : 'RULE_BASE', acknowledge ? 'gemini' : 'rule', null, undefined, `GE1_REPLY_ACTION_${replyAction}`);
   };
 
   try {
@@ -505,13 +513,13 @@ async function processExpressBasicCollection(
     steps.push({ node: 'shipping_collection_completeness', status: shippingComplete ? 'ok' : 'info', reason: shippingComplete ? 'SHIPPING_COLLECTION_COMPLETE' : 'SHIPPING_COLLECTION_INCOMPLETE', detail: { requiredFields: ['pickup', 'destination', 'items', 'deliveryTime'], optionalFields: ['notes', 'weight', 'dimensions'], missingFields: validation.rejected.map((issue) => issue.field) } });
     if (analysis.spamAssessment) spamAssessment = analysis.spamAssessment;
 
-    if (analysis.stopRequested) {
+    if (analysis.replyAction === 'CONTINUE' && analysis.stopRequested) {
       const reply = EXPRESS_REPLIES.closing;
       steps.push({ node: 'rule_base_reply', status: 'ok', reason: 'CUSTOMER_STOP_REQUEST', detail: { replySource: 'RULE_BASE' } });
       return finish(reply, validation, 'RULE_BASE', 'rule', 'STOP', undefined, 'CUSTOMER_STOP_REQUEST');
     }
 
-    if (shippingComplete && currentFlow.summaryDeliveredVersion !== session.draftVersion) {
+    if (analysis.replyAction === 'CONTINUE' && shippingComplete && currentFlow.summaryDeliveredVersion !== session.draftVersion) {
       const reply = formatShippingSummary(session.draft);
       currentFlow.stage = 'SUMMARY_PENDING';
       session.lastValidation = validation;
@@ -545,6 +553,9 @@ async function processExpressBasicCollection(
       requirements[field] = fieldRequirements;
     }
     const requestedAddressFields = ADDRESS_FIELDS.filter((field) => requirements[field]);
+    if (analysis.replyAction !== 'CONTINUE' && requestedAddressFields.length === 0) {
+      return finishReplyAction(analysis.replyAction, analysis.reply, validation);
+    }
     const currentDraftForGemini = structuredClone(session.draft);
     delete currentDraftForGemini.addressResolution;
     const finalInput = {
@@ -591,6 +602,7 @@ async function processExpressBasicCollection(
       }
     }
     const postGeminiValidation = validateShippingCollectionDraft(session.draft, session.pendingUpdateIssues);
+    if (analysis.replyAction !== 'CONTINUE') return finishReplyAction(analysis.replyAction, analysis.reply, postGeminiValidation);
     if (postGeminiValidation.status === 'VALID' && postGeminiValidation.rejected.length === 0
       && currentFlow.summaryDeliveredVersion !== session.draftVersion) {
       const summary = formatShippingSummary(session.draft);

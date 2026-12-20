@@ -17,6 +17,7 @@ const analysis = (fields: Partial<ExpressShippingAnalysis['fields']> = {}): Expr
   },
   unresolvedFields: [], requestQuote: false, stopRequested: false,
   spamAssessment: { isSpam: false, reason: 'ordinary request' },
+  replyAction: 'CONTINUE', reply: null,
 });
 
 const newItem = (name = 'Quần áo') => ({
@@ -82,6 +83,111 @@ test('missing collection data calls only Gemini 1 and Gemini 2 and keeps session
   assert.equal(result.validation?.status, 'NEED_CLARIFICATION');
   assert.match(result.reply, /thời gian giao nhận/u);
   assert.equal(session.quoteHistory.length, 0);
+  clearExpressBasicSessionsForTests();
+});
+
+test('SILENT and ACKNOWLEDGE return directly from GE1 without asking for missing fields or calling GE2', async () => {
+  for (const action of [
+    { replyAction: 'SILENT' as const, reply: null, expected: '' },
+    { replyAction: 'ACKNOWLEDGE' as const, reply: 'Dạ, em ghi nhận ạ.', expected: 'Dạ, em ghi nhận ạ.' },
+  ]) {
+    clearExpressBasicSessionsForTests();
+    const session = getOrCreateSession(`reply-action-${action.replyAction}`);
+    const calls: string[] = [];
+    const result = await processExpressBasic(session, 'Cảm ơn em nhé.', async (system) => {
+      calls.push(system);
+      if (system !== EXPRESS_BASIC_GEMINI_1_SYSTEM) throw new Error('GE2 must not be called to write a reply');
+      return { value: { ...analysis(), replyAction: action.replyAction, reply: action.reply }, detail: {} };
+    });
+    assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM]);
+    assert.equal(result.reply, action.expected);
+    assert.equal(result.geminiFailureCode, undefined);
+    assert.equal(session.status, 'ACTIVE');
+    assert.equal(session.flow?.stage, 'COLLECTING_SHIPPING');
+    assert.deepEqual(session.history.map((entry) => entry.role), action.expected ? ['user', 'model'] : ['user']);
+  }
+  clearExpressBasicSessionsForTests();
+});
+
+test('SILENT stores newly extracted cargo while leaving missing-field questions and workflow decisions untouched', async () => {
+  clearExpressBasicSessionsForTests();
+  const session = getOrCreateSession('reply-action-silent-new-data');
+  const calls: string[] = [];
+  const result = await processExpressBasic(session, 'Hàng nặng 10kg, địa chỉ anh báo sau nhé.', async (system) => {
+    calls.push(system);
+    if (system !== EXPRESS_BASIC_GEMINI_1_SYSTEM) throw new Error('GE2 must not ask a follow-up for SILENT');
+    return { value: { ...analysis({ items: [{ ...newItem('Hàng hóa'), weight: 10 }] }), replyAction: 'SILENT', reply: null }, detail: {} };
+  });
+  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM]);
+  assert.equal(session.draft.items.length, 1);
+  assert.equal(session.draft.items[0].weight, 10);
+  assert.equal(session.draftVersion, 1);
+  assert.equal(result.reply, '');
+  assert.equal(result.validation?.status, 'NEED_CLARIFICATION');
+  assert.equal(session.status, 'ACTIVE');
+  assert.equal(session.quoteHistory.length, 0);
+  clearExpressBasicSessionsForTests();
+});
+
+test('a customer can continue with normal collection in the turn after SILENT', async () => {
+  clearExpressBasicSessionsForTests();
+  const session = getOrCreateSession('reply-action-resume-after-silent');
+  const silent = await processExpressBasic(session, 'Khi nào cân được hàng chị sẽ nhắn lại.', async (system) => {
+    assert.equal(system, EXPRESS_BASIC_GEMINI_1_SYSTEM);
+    return { value: { ...analysis(), replyAction: 'SILENT', reply: null }, detail: {} };
+  });
+  assert.equal(silent.reply, '');
+  assert.equal(session.status, 'ACTIVE');
+
+  const calls: string[] = [];
+  const resumed = await processExpressBasic(session, 'Cảm ơn em, hàng nặng 10kg nhé.', async (system) => {
+    calls.push(system);
+    if (system === EXPRESS_BASIC_GEMINI_1_SYSTEM) return { value: { ...analysis({ items: [{ ...newItem('Hàng hóa'), weight: 10 }] }), replyAction: 'CONTINUE', reply: null }, detail: {} };
+    return { value: { reply: 'Vui lòng cho biết địa chỉ giao hàng ạ.', addressValidation: {} }, detail: {} };
+  });
+  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
+  assert.equal(resumed.reply, 'Vui lòng cho biết địa chỉ giao hàng ạ.');
+  assert.equal(session.status, 'ACTIVE');
+  assert.equal(session.draft.items[0].weight, 10);
+  clearExpressBasicSessionsForTests();
+});
+
+test('invalid GE1 reply action safely follows the existing CONTINUE pipeline without pausing the session', async () => {
+  clearExpressBasicSessionsForTests();
+  const session = getOrCreateSession('reply-action-invalid-fallback');
+  const calls: string[] = [];
+  const result = await processExpressBasic(session, 'Chào em.', async (system) => {
+    calls.push(system);
+    if (system === EXPRESS_BASIC_GEMINI_1_SYSTEM) return { value: { ...analysis(), replyAction: 'INVALID', reply: 'Ignored invalid reply' }, detail: {} };
+    return { value: { reply: 'Dạ em có thể hỗ trợ gì ạ?', addressValidation: {} }, detail: {} };
+  });
+  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
+  assert.equal(result.reply, 'Dạ em có thể hỗ trợ gì ạ?');
+  assert.equal(result.geminiFailureCode, undefined);
+  assert.equal(session.status, 'ACTIVE');
+  assert.equal(session.flow?.stage, 'COLLECTING_SHIPPING');
+  clearExpressBasicSessionsForTests();
+});
+
+test('SILENT still runs GE2 address-detail validation when a new address requires it and suppresses GE2 reply text', async () => {
+  clearExpressBasicSessionsForTests();
+  const session = getOrCreateSession('reply-action-silent-address-validation');
+  const calls: string[] = [];
+  const result = await processExpressBasic(session, 'Địa chỉ lấy hàng là 123 Phố Vọng, Phường Đồng Tâm, Hà Nội, anh báo thêm sau.', async (system, input) => {
+    calls.push(system);
+    if (system === EXPRESS_BASIC_GEMINI_1_SYSTEM) {
+      return { value: { ...analysis({ pickup: '123 Phố Vọng, Phường Đồng Tâm, Hà Nội' }), replyAction: 'SILENT', reply: null }, detail: {} };
+    }
+    assert.equal(system, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM);
+    return { value: { reply: 'GE2 reply must be suppressed', addressValidation: { pickup: false } }, detail: {} };
+  });
+  assert.deepEqual(calls, [EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM]);
+  assert.equal(result.reply, '');
+  assert.equal(result.geminiFailureCode, undefined);
+  assert.equal(session.draft.pickup, '123 Phố Vọng, Phường Đồng Tâm, Hà Nội');
+  assert.equal(session.status, 'ACTIVE');
+  assert.ok(session.draft.addressResolution?.pickup?.detailValidation);
+  assert.ok(session.draft.addressResolution?.pickup?.detailValidation?.status === 'NEEDS_CLARIFICATION');
   clearExpressBasicSessionsForTests();
 });
 

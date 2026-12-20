@@ -8,6 +8,7 @@ export type ExpressBasicRoute = 'A' | 'B';
 export type ExpressBasicStage = 'COLLECTING_SHIPPING' | 'WAITING_SHIPPING_CONFIRMATION' | 'WAITING_QUOTE' | 'WAITING_PRICE_ACCEPTANCE' | 'COLLECTING_CONTACTS' | 'SUMMARY_PENDING' | 'COMPLETED';
 export type ShippingConfirmationDecision = 'CONFIRMED' | 'EDIT_REQUESTED' | 'UNCLEAR';
 export type PriceAcceptance = 'ACCEPTED' | 'REJECTED' | 'NONE';
+export type ExpressBasicReplyAction = 'CONTINUE' | 'SILENT' | 'ACKNOWLEDGE';
 export interface ExpressBasicFlowState {
   stage: ExpressBasicStage;
   confirmationVersion: number | null;
@@ -25,6 +26,8 @@ export interface ExpressShippingAnalysis {
   requestQuote: boolean;
   stopRequested: boolean;
   spamAssessment: { isSpam: boolean; reason: string };
+  replyAction: ExpressBasicReplyAction;
+  reply: string | null;
   ignoredFields?: Array<{ field: string; code: string; message: string }>;
 }
 export interface ExpressContactAnalysis {
@@ -71,7 +74,8 @@ export interface ExpressBasicAnalysis {
   requestQuote: boolean;
   stopRequested: boolean;
   spamAssessment: { isSpam: boolean; reason: string };
-  reply: string;
+  replyAction: ExpressBasicReplyAction;
+  reply: string | null;
   /** Runtime-only diagnostics. This property is never part of Gemini's JSON schema. */
   ignoredFields?: Array<{ field: string; code: string; message: string }>;
 }

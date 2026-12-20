@@ -19,7 +19,7 @@ import { resolveProvinceFromAddress } from '../src/shared/data/vnAdministrative'
 const baseAnalysis = (overrides: Partial<ExpressBasicAnalysis> = {}): ExpressBasicAnalysis => ({
   fields: { pickup: null, destination: null, items: null, deliveryTime: null, senderName: null, senderPhone: null, receiverName: null, receiverPhone: null, notes: null },
   unresolvedFields: [], requestQuote: false, stopRequested: false,
-  spamAssessment: { isSpam: false, reason: 'ordinary customer message' }, reply: 'Xin chào anh/chị!',
+  spamAssessment: { isSpam: false, reason: 'ordinary customer message' }, replyAction: 'CONTINUE', reply: null,
   ...overrides,
 });
 const modelCall = (first: unknown, final: unknown = { reply: 'Em đã xử lý thông tin vừa cập nhật.' }, calls?: Array<{ system: string; input: any; schema: unknown; level: unknown }>): ModelCall => {
@@ -74,6 +74,32 @@ test('partial response validation keeps valid fields and ignores malformed local
   assert.ok(partial.ignoredFields?.some((field) => field.field === 'fields.senderPhone'));
   assert.ok(partial.ignoredFields?.some((field) => field.field === 'unsupported'));
   assert.throws(() => validateConversationAnalysis('not-json-object'), /RESULT_NOT_OBJECT/u);
+});
+
+test('reply action validation is backward-compatible and fails safely to CONTINUE', () => {
+  const legacyOutput = { ...baseAnalysis() } as Record<string, unknown>;
+  delete legacyOutput.replyAction;
+  delete legacyOutput.reply;
+  const legacy = validateConversationAnalysis(legacyOutput);
+  assert.equal(legacy.replyAction, 'CONTINUE');
+  assert.equal(legacy.reply, null);
+
+  const invalid = validateConversationAnalysis({ ...baseAnalysis(), replyAction: 'ASK_AGAIN', reply: 'Invalid action text' });
+  assert.equal(invalid.replyAction, 'CONTINUE');
+  assert.equal(invalid.reply, null);
+  assert.ok(invalid.ignoredFields?.some((field) => field.field === 'replyAction' && field.code === 'INVALID_REPLY_ACTION'));
+
+  const invalidAcknowledgement = validateConversationAnalysis({ ...baseAnalysis(), replyAction: 'ACKNOWLEDGE', reply: '  ' });
+  assert.equal(invalidAcknowledgement.replyAction, 'CONTINUE');
+  assert.equal(invalidAcknowledgement.reply, null);
+  assert.ok(invalidAcknowledgement.ignoredFields?.some((field) => field.field === 'reply' && field.code === 'INVALID_REPLY'));
+
+  const acknowledgement = validateConversationAnalysis({ ...baseAnalysis(), replyAction: 'ACKNOWLEDGE', reply: '  Dạ, em ghi nhận.  ' });
+  assert.equal(acknowledgement.replyAction, 'ACKNOWLEDGE');
+  assert.equal(acknowledgement.reply, 'Dạ, em ghi nhận.');
+  const silent = validateConversationAnalysis({ ...baseAnalysis(), replyAction: 'SILENT', reply: null });
+  assert.equal(silent.replyAction, 'SILENT');
+  assert.equal(silent.reply, null);
 });
 
 test('partial cargo validation retains usable item fields and valid dimensions', () => {
@@ -208,23 +234,22 @@ test('malformed optional weight update does not block the four-field collection 
   assert.ok(result.aiTrace?.steps.some((step) => step.node === 'shipping_collection_validation' && step.reason === 'FOUR_REQUIRED_FIELDS_ACCEPTED'));
   clearExpressBasicSessionsForTests();
 });
-test('a greeting uses Gemini 1 then Gemini 2 because the four required fields are missing', async () => {
+test('a greeting uses the reply authored by Gemini 1 without calling Gemini 2', async () => {
   clearExpressBasicSessionsForTests();
   const current = session('unified-greeting');
   const calls: Array<{ system: string; input: any; schema: unknown; level: unknown }> = [];
-  const result = await processExpressBasic(current, 'Chào bạn', modelCall(baseAnalysis(), { reply: 'Chào anh/chị, em hỗ trợ gì ạ?' }, calls));
-  assert.equal(calls.length, 2);
+  const result = await processExpressBasic(current, 'Chào bạn', modelCall(baseAnalysis({ replyAction: 'ACKNOWLEDGE', reply: 'Chào anh/chị, em hỗ trợ gì ạ?' }), { reply: 'Không nên được gọi.' }, calls));
+  assert.equal(calls.length, 1);
   assert.equal(calls[0].system, EXPRESS_BASIC_GEMINI_1_SYSTEM);
   assert.deepEqual(calls[0].schema, EXPRESS_BASIC_SCHEMA);
-  assert.equal(calls[1].system, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM);
   assert.equal(calls[0].level, ThinkingLevel.MINIMAL);
   assert.equal(result.reply, 'Chào anh/chị, em hỗ trợ gì ạ?');
-  assert.equal(result.intent, 'PROVIDE_INFO');
+  assert.equal(result.intent, null);
   assert.equal(result.aiTrace?.architecture, 'EXPRESS_BASIC');
   assert.equal(result.aiTrace?.thinkingLevel, ThinkingLevel.MINIMAL);
-  assert.equal(result.aiTrace?.totalTokenCount, 54);
+  assert.equal(result.aiTrace?.totalTokenCount, 27);
   assert.ok(result.aiTrace?.steps.some((step) => step.node === 'gemini_1_shipping_extraction'));
-  assert.ok(result.aiTrace?.steps.some((step) => step.node === 'gemini_2_clarification'));
+  assert.ok(result.aiTrace?.steps.some((step) => step.node === 'ge1_reply_action' && step.reason === 'ACKNOWLEDGE'));
   clearExpressBasicSessionsForTests();
 });
 
@@ -238,7 +263,12 @@ test('Express Basic prompts separate shipping extraction from customer-facing re
   assert.ok(!EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM.includes('detailSufficient'));
   assert.ok(!EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM.includes('Chỉ trả JSON {\"reply\":\"...\"}'));
   assert.ok(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM.includes('không báo giá'));
-  assert.ok(!EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('"reply"'));
+  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('Điều khiển phản hồi'));
+  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('vừa cung cấp dữ liệu mới vừa nói sẽ báo sau'));
+  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('CONTINUE/SILENT phải có reply=null'));
+  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('ACKNOWLEDGE phải có reply là chuỗi phản hồi ngắn'));
+  assert.deepEqual((EXPRESS_BASIC_SCHEMA as any).required.slice(-2), ['replyAction', 'reply']);
+  assert.deepEqual((EXPRESS_BASIC_SCHEMA as any).properties.replyAction.enum, ['CONTINUE', 'SILENT', 'ACKNOWLEDGE']);
   assert.ok(EXPRESS_BASIC_GEMINI_2_5_SYSTEM.includes('EDIT_REQUESTED'));
   assert.ok(EXPRESS_BASIC_GEMINI_3_SYSTEM.includes('shippingUpdateRequested'));
   assert.ok(EXPRESS_BASIC_GEMINI_4_SYSTEM.includes('allowContactCollection'));
