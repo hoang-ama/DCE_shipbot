@@ -1,6 +1,8 @@
 services:
   postgres:
     image: postgres:16-alpine
+    security_opt:
+      - seccomp:unconfined
     container_name: dce-shipbot-db
     restart: unless-stopped
     command: ["postgres", "-p", "2732"]
@@ -12,7 +14,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-shipbot_db}
       PGPORT: 2732
     volumes:
-      - pg_data:/var/lib/postgresql/data
+      - /root/home2/dc_ai/dichung-ai-stack/DCE_shipbot/volumes/pg_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -p 2732 -U ${POSTGRES_USER:-shipbot} -d ${POSTGRES_DB:-shipbot_db}"]
       interval: 10s
@@ -67,8 +69,8 @@ services:
       ADMIN_BASIC_AUTH_USER: ${ADMIN_BASIC_AUTH_USER:?Required}
       ADMIN_BASIC_AUTH_PASSWORD: ${ADMIN_BASIC_AUTH_PASSWORD:?Required}
     volumes:
-      - shipbot_token_data:/app/token-data
-      - quote_workflow_data:/app/quote-workflow-data
+      - /root/home2/dc_ai/dichung-ai-stack/shared/shipbot-token:/app/token-data
+      - /root/home2/dc_ai/dichung-ai-stack/DCE_shipbot/volumes/quote-workflow-data:/app/quote-workflow-data
       - ./call-monitoring-service/.env:/app/call-monitoring-service/.env:ro
       - ./call-monitoring-service/runtime/service.env:/app/call-monitoring-service/runtime/service.env:ro
       - ./call-monitoring-service/data:/app/data
@@ -112,11 +114,6 @@ services:
       timeout: 5s
       retries: 6
       start_period: 10s
-
-volumes:
-  pg_data:
-  shipbot_token_data:
-  quote_workflow_data:
 
 networks:
   default:

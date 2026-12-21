@@ -68,23 +68,26 @@ jobs:
             test -s .env || { echo "Missing or empty DCE_shipbot .env; refusing deployment."; exit 1; }
             test -s call-monitoring-service/.env || { echo "Missing or empty call-monitoring-service/.env; refusing deployment."; exit 1; }
             test -s call-monitoring-service/runtime/service.env || { echo "Missing or empty call-monitoring-service/runtime/service.env; refusing deployment."; exit 1; }
-            python3 - <<'PY'
-            from pathlib import Path
-            values = {}
-            for raw in Path('.env').read_text().splitlines():
-              line = raw.strip()
-              if not line or line.startswith('#') or '=' not in line: continue
-              key, value = line.split('=', 1)
-              values[key.strip()] = value.strip().strip('\"').strip("'")
-            if 'CALL_MONITORING_AMZALO_WEBHOOK_RELAY_SECRET' in values:
-              raise SystemExit('Rename CALL_MONITORING_AMZALO_WEBHOOK_RELAY_SECRET to ZALO_WEBHOOK_RELAY_SECRET in .env.')
-            if not values.get('ZALO_WEBHOOK_RELAY_SECRET', '').strip():
-              raise SystemExit('ZALO_WEBHOOK_RELAY_SECRET is missing in .env; refusing deployment.')
-            PY
-            df -h /
+            if grep -qE '^[[:space:]]*CALL_MONITORING_AMZALO_WEBHOOK_RELAY_SECRET=' .env; then
+              echo "Rename CALL_MONITORING_AMZALO_WEBHOOK_RELAY_SECRET to ZALO_WEBHOOK_RELAY_SECRET in .env."
+              exit 1
+            fi
+            relay_secret=$(awk -F= '/^[[:space:]]*ZALO_WEBHOOK_RELAY_SECRET=/{v=substr($0, index($0,"=")+1); gsub(/^["'\''[:space:]]+|["'\''[:space:]]+$/, "", v); print v; exit}' .env)
+            if [ -z "$relay_secret" ]; then
+              echo "ZALO_WEBHOOK_RELAY_SECRET is missing in .env; refusing deployment."
+              exit 1
+            fi
+            df -h / /root/home2
             docker system df
-            git pull --ff-only origin main
-            if docker compose version >/dev/null 2>&1; then COMPOSE="docker compose"; else COMPOSE="docker-compose"; fi
+            git fetch origin "${{ github.ref_name }}"
+            git checkout "${{ github.ref_name }}"
+            git pull --ff-only origin "${{ github.ref_name }}"
+            if docker compose version >/dev/null 2>&1; then
+              COMPOSE="docker compose -p dce_shipbot"
+            else
+              echo "[Deploy] Docker Compose v2 plugin is required (install to ~/.docker/cli-plugins/docker-compose)."
+              exit 1
+            fi
             $COMPOSE config --quiet
             if [ -n "${{ secrets.GHCR_READ_TOKEN }}" ]; then
               echo "${{ secrets.GHCR_READ_TOKEN }}" | docker login ghcr.io -u hoang-ama --password-stdin
