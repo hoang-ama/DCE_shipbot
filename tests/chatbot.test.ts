@@ -54,7 +54,7 @@ test('Shipbot environment defaults are validated at their configured source', ()
   ]) {
     assert.ok(!keys.includes(key), `${key} should not be duplicated in .env.example`);
   }
-  assert.match(compose, /^      ZALO_TOKEN_OWNER: \$\{ZALO_TOKEN_OWNER:-false\}$/m);
+  assert.match(compose, /^      ZALO_TOKEN_OWNER: \$\{ZALO_TOKEN_OWNER:-true\}$/m);
   assert.match(compose, /^      ZALO_WEBHOOK_SIGNATURE_SECRET: \$\{ZALO_WEBHOOK_SIGNATURE_SECRET:-\}$/m);
   assert.match(compose, /^      CALL_MONITORING_AMI_ENABLED: \$\{CALL_MONITORING_AMI_ENABLED:-true\}$/m);
   assert.match(compose, /^      ZALO_WEBHOOK_FORWARD_ENABLED: \$\{ZALO_WEBHOOK_FORWARD_ENABLED:-true\}$/m);
