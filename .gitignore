@@ -47,3 +47,5 @@ call-monitoring-service/.git/**
 # Server bind-mount volumes & migration backups
 volumes/
 migration_backup/
+
+/.agents/
