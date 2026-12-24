@@ -239,6 +239,21 @@ export function restoreZaloSessionSnapshot(snapshot: Omit<ExpressBasicSession, '
   return restored;
 }
 
+/** Restore an active Web Chat Test session owned by the persisted quote workflow. */
+export function restoreWebTestSessionSnapshot(snapshot: Omit<ExpressBasicSession, 'formToken'>): ExpressBasicSession | undefined {
+  pruneExpiredSessions();
+  const owner = snapshot.owner;
+  if (owner.channel !== 'WEB_TEST' || snapshot.status !== 'ACTIVE' || !owner.experimentId) return undefined;
+  const existingId = experimentSessions.get(owner.experimentId);
+  if (existingId && existingId !== snapshot.sessionId) return undefined;
+  const existing = sessions.get(snapshot.sessionId);
+  if (existing) return existing.owner.channel === 'WEB_TEST' && existing.owner.experimentId === owner.experimentId ? existing : undefined;
+  const restored: ExpressBasicSession = { ...structuredClone(snapshot), formToken: null };
+  sessions.set(restored.sessionId, restored);
+  experimentSessions.set(owner.experimentId, restored.sessionId);
+  return restored;
+}
+
 export async function resetZaloSession(owner: ZaloOwner, linkedCustomerIds: string[] = []): Promise<ExpressBasicSession> {
   const current = getOrCreateZaloSession(owner, linkedCustomerIds).session;
   return withSessionLock(current.sessionId, () => {

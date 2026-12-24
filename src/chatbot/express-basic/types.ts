@@ -19,7 +19,14 @@ export interface ExpressBasicFlowState {
 export type ExpressBasicDeliveryTransition =
   | { type: 'SHIPPING_CONFIRMATION'; draftVersion: number }
   | { type: 'QUOTE'; draftVersion: number; quoteVersion: number }
+  | { type: 'PAYMENT_GUIDE'; draftVersion: number; quoteVersion: number }
   | { type: 'SUMMARY'; draftVersion: number };
+export type PaymentGuideDeliveryStatus = 'SENDING' | 'SENT' | 'FAILED' | 'UNKNOWN';
+export interface ExpressBasicPaymentGuideDeliveryState {
+  status: PaymentGuideDeliveryStatus;
+  quoteVersion: number;
+  updatedAt: number;
+}
 export interface ExpressShippingAnalysis {
   fields: Pick<ExpressBasicAnalysis['fields'], 'pickup' | 'destination' | 'items' | 'deliveryTime' | 'notes'>;
   unresolvedFields: string[];
@@ -121,6 +128,8 @@ export interface ExpressBasicSession {
   quoteDelivery: Record<string, QuoteDeliveryStatus>;
   /** One-time Ops notification for this shipping request. */
   opsNotification?: ExpressBasicOpsNotificationState;
+  /** One-time post-quote contact confirmation & payment guide delivery state. */
+  paymentGuideDelivery?: ExpressBasicPaymentGuideDeliveryState;
   createdAt: number;
   updatedAt: number;
   lastIntent?: ExpressBasicIntent;

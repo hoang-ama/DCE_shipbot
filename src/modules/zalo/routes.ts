@@ -66,8 +66,6 @@ router.get('/api/zalo/status', async (_req: Request, res: Response) => {
     tokenValid,
     zaloError,
     zaloMessage,
-    tokenOwner: process.env.ZALO_TOKEN_OWNER === 'true' ? 'SHIPBOT' : null,
-    refreshOwner: process.env.ZALO_TOKEN_OWNER === 'true' ? 'SHIPBOT' : 'NONE',
     localRefreshEnabled: allowRefresh,
     localTokenPersistence: true,
     tokenProviderAvailable: providerStatus.available,

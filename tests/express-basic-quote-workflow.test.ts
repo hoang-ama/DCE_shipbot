@@ -7,6 +7,8 @@ import test from 'node:test';
 import { createEmptyDraft } from '../src/chatbot/express-basic/draft';
 import { createQuoteWorkflowService, QUOTE_WORKFLOW_WAIT_MS } from '../src/chatbot/express-basic/quote-workflow/service';
 import { createQuoteWorkflowFileStore } from '../src/chatbot/express-basic/quote-workflow/storage';
+import { maybeGenerateQuote } from '../src/chatbot/express-basic/pricing/service';
+import { getCurrentRoute } from '../src/chatbot/express-basic/flow';
 import type { QuoteWorkflowDelivery, QuoteWorkflowEvent, QuoteWorkflowState } from '../src/chatbot/express-basic/quote-workflow/types';
 import type { ExpressBasicSession, ExpressSessionOwner } from '../src/chatbot/express-basic/types';
 
@@ -26,7 +28,7 @@ function readySession(id: string, channel: 'ZALO' | 'WEB_TEST' = 'ZALO'): Expres
   return { sessionId: id, owner, formSent: false, formToken: null, draftVersion: 1, status: 'ACTIVE', draft, history: [], quoteHistory: [], pendingUpdateIssues: [], quoteDelivery: {}, createdAt: 1, updatedAt: 1 };
 }
 
-function makeHarness(options: { send?: (delivery: QuoteWorkflowDelivery) => Promise<boolean>; quote?: (session: ExpressBasicSession) => { reply: string } } = {}) {
+function makeHarness(options: { send?: (delivery: QuoteWorkflowDelivery) => Promise<boolean>; quote?: (session: ExpressBasicSession) => { reply: string; quote?: import('../src/chatbot/express-basic/pricing/types').QuoteRecord } } = {}) {
   let now = 1_800_000_000_000;
   const sessions = new Map<string, ExpressBasicSession>();
   const persisted: QuoteWorkflowState[] = [];
@@ -61,6 +63,55 @@ test('Ops, five minute wait, Supplier, five minute wait, then system quote', asy
   assert.equal(h.workflow.get(session.sessionId)?.status, 'SYSTEM_QUOTED');
   assert.equal(h.workflow.get(session.sessionId)?.quoteReply, 'Báo giá hệ thống.');
   assert.equal(session.status, 'ACTIVE');
+});
+
+test('only a successfully delivered current system quote activates Route B', async () => {
+  const h = makeHarness({ quote: (session) => {
+    const result = maybeGenerateQuote(session, { source: 'CHAT', forceRefresh: true });
+    if (result.quote) { result.quote.status = 'SUCCESS'; result.quote.expiresAt = Date.now() + 60_000; }
+    return { reply: result.quote?.reply || '', quote: result.quote || undefined };
+  } });
+  const session = readySession('route-b-delivered');
+  h.sessions.set(session.sessionId, session);
+  await h.workflow.activate(session);
+  await h.advance();
+  await h.advance();
+  assert.equal(h.workflow.get(session.sessionId)?.customerDeliveryStatus, 'SENT');
+  assert.equal(getCurrentRoute(session), 'B');
+  assert.equal(session.flow?.stage, 'WAITING_PRICE_ACCEPTANCE');
+
+  h.sessions.delete(session.sessionId);
+  const restoredSessions = new Map<string, ExpressBasicSession>();
+  const restored = createQuoteWorkflowService({
+    now: () => Date.now(),
+    store: { load: () => structuredClone(h.persisted), save: (states) => h.persisted.splice(0, h.persisted.length, ...structuredClone(states)) },
+    sessions: {
+      get: (id) => restoredSessions.get(id),
+      isCurrent: (current) => restoredSessions.get(current.sessionId) === current,
+      restore: (state) => {
+        if (!state.sessionSnapshot) return undefined;
+        const snapshot = { ...structuredClone(state.sessionSnapshot), formToken: null } as ExpressBasicSession;
+        restoredSessions.set(snapshot.sessionId, snapshot);
+        return snapshot;
+      },
+    },
+    listOps: async () => [], listSuppliers: async () => [], send: async () => true,
+  });
+  await restored.restore();
+  assert.equal(getCurrentRoute(restoredSessions.get(session.sessionId)!), 'B', 'a confirmed delivery restores the accepted quote route after restart');
+
+  const failed = makeHarness({ send: async (delivery) => delivery.recipient !== 'CUSTOMER', quote: (current) => {
+    const result = maybeGenerateQuote(current, { source: 'CHAT', forceRefresh: true });
+    if (result.quote) { result.quote.status = 'SUCCESS'; result.quote.expiresAt = Date.now() + 60_000; }
+    return { reply: result.quote?.reply || '', quote: result.quote || undefined };
+  } });
+  const failedSession = readySession('route-b-failed');
+  failed.sessions.set(failedSession.sessionId, failedSession);
+  await failed.workflow.activate(failedSession);
+  await failed.advance();
+  await failed.advance();
+  assert.equal(failed.workflow.get(failedSession.sessionId)?.customerDeliveryStatus, 'FAILED');
+  assert.equal(getCurrentRoute(failedSession), 'A');
 });
 
 test('repeated activation and scheduler calls do not duplicate notices or pricing', async () => {
@@ -124,7 +175,7 @@ test('WEB_TEST owner is isolated and notices are marked as test traffic', async 
   assert.equal(h.deliveries[0].recipientId, 'ops-1');
   assert.match(h.deliveries[0].text, /^\[TEST - KHÔNG XỬ LÝ ĐƠN HÀNG\] \[OPS\]/u);
   assert.equal(h.workflow.list()[0].channel, 'WEB_TEST');
-  assert.equal(h.persisted.length, 0);
+  assert.equal(h.persisted.length, 1, 'test workflow state is persisted for isolated restart recovery');
   await h.advance();
   assert.equal(h.deliveries[1].recipient, 'SUPPLIER');
   assert.equal(h.deliveries[1].recipientId, 'supplier-1');

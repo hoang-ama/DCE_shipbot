@@ -134,7 +134,7 @@ test('Web routes activate only complete drafts, send labeled role notices, and p
       ['OPS', 'ops-configured-a'], ['OPS', 'ops-configured-b'],
     ]);
     assert.ok(server.deliveries.every((entry) => entry.text.startsWith('[TEST - KHÔNG XỬ LÝ ĐƠN HÀNG]')));
-    assert.equal(server.savedProductionStates.length, 0);
+    assert.equal(server.savedProductionStates.length, 1, 'the isolated Web Test workflow is persisted for restart recovery');
 
     await server.advance();
     assert.equal(server.deliveries.at(-1)?.recipient, 'SUPPLIER');
@@ -158,6 +158,19 @@ test('Web routes activate only complete drafts, send labeled role notices, and p
     assert.equal(inMemoryCustomers.has('web-complete'), false);
     assert.equal(inMemoryMessages.some((message) => message.user_id === 'web-complete'), false);
     assert.equal(zaloUserSessions.has('web-complete'), false);
+
+    const savedStates = structuredClone(server.savedProductionStates);
+    clearExpressBasicSessionsForTests();
+    const restarted = createZaloQuoteWorkflowService({
+      store: { load: () => structuredClone(savedStates), save: () => undefined },
+      now: () => 1_800_000_000_000,
+      getSession,
+      isCurrent: (session, owner) => owner.channel === 'WEB_TEST' && session.owner.channel === 'WEB_TEST'
+        && session.owner.experimentId === owner.experimentId && getExperimentSession(owner.experimentId) === session,
+      listOps: async () => [], listSuppliers: async () => [], log: () => undefined,
+    });
+    await restarted.restore();
+    assert.equal(getExperimentSession('web-complete')?.quoteHistory.length, 1, 'Web Test session snapshot restores with its system quote after restart');
   } finally {
     await server.close();
     clearExpressBasicSessionsForTests();
@@ -197,7 +210,7 @@ test('Web reset and incomplete Draft updates cancel old quotes; separate experim
     assert.equal(currentA.quoteHistory.length, 0);
     assert.equal(currentB.quoteHistory.length, 0);
     assert.equal(server.deliveries.filter((entry) => entry.recipient === 'CUSTOMER').length, 0);
-    assert.equal(server.savedProductionStates.length, 0);
+    assert.ok(server.savedProductionStates.every((state) => state.channel === 'WEB_TEST'));
   } finally {
     await server.close();
     clearExpressBasicSessionsForTests();

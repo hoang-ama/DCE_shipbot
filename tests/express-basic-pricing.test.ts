@@ -5,7 +5,10 @@ import express from 'express';
 import test from 'node:test';
 import { processExpressBasic } from '../src/chatbot/express-basic/service';
 import { createEmptyDraft, updateDraft, rememberPendingUpdateIssues } from '../src/chatbot/express-basic/draft';
-import { clearExpressBasicSessionsForTests, getOrCreateSession, getOrCreateZaloSession, withSessionLock } from '../src/chatbot/express-basic/session';
+import { clearExpressBasicSessionsForTests, getOrCreateSession, getOrCreateZaloSession, restoreZaloSessionSnapshot, withSessionLock } from '../src/chatbot/express-basic/session';
+import { paymentState } from '../src/modules/payment/state';
+import { createExpressBasicRouter } from '../src/chatbot/express-basic/routes';
+import { createQuoteWorkflowService } from '../src/chatbot/express-basic/quote-workflow/service';
 import { getCurrentValidation, getValidCurrentQuote, maybeGenerateQuote } from '../src/chatbot/express-basic/pricing/service';
 import { adaptExpressDraftToPricing } from '../src/chatbot/express-basic/pricing/adapter';
 import { pricingState } from '../src/modules/pricing/state';
@@ -96,7 +99,7 @@ test('a valid data edit generates the next quote version', () => {
   clearExpressBasicSessionsForTests();
 });
 
-test('Express Basic updates cargo after an old quote without creating another quote', async () => {
+test('Route B shipping edit invalidates the old quote and resumes Route A collection', async () => {
   clearExpressBasicSessionsForTests();
   const session = readySession('quote-add-item');
   session.draft.items = [{ id: 'fruit-5kg', name: 'Hoa quả', quantity: 1, weight: 5, weightUnit: 'kg', dimensions: null }];
@@ -125,6 +128,243 @@ test('Express Basic updates cargo after an old quote without creating another qu
   assert.equal(response.stage, 'SUMMARY_PENDING');
   assert.equal(session.quoteHistory.length, 1, 'collection flow preserves old Quote History without adding a quote');
   clearExpressBasicSessionsForTests();
+});
+
+test('Route B accepts quote and sends Rule Base contact & payment guide without calling GE4, then locks session on ack', async () => {
+  clearExpressBasicSessionsForTests();
+  const session = readySession('route-b-contacts');
+  const quote = maybeGenerateQuote(session, { source: 'CHAT' }).quote;
+  assert.equal(quote?.status, 'SUCCESS');
+  session.quoteDelivery[String(quote!.quoteVersion)] = 'SENT';
+  session.flow = { stage: 'WAITING_PRICE_ACCEPTANCE', confirmationVersion: null, confirmedShippingVersion: session.draftVersion, acceptedQuoteVersion: null };
+  const startingVersion = session.draftVersion;
+  let gemini4Called = false;
+  const call: ModelCall = async (system) => {
+    if (system === EXPRESS_BASIC_GEMINI_3_SYSTEM) return { value: { fields: { senderName: 'Nguyễn An', senderPhone: '0912 345 678', receiverName: 'Trần Bình', receiverPhone: '0987 654 321' }, priceAcceptance: 'ACCEPTED', shippingUpdateRequested: false, requestQuote: false, stopRequested: false, spamAssessment: { isSpam: false, reason: '' } }, detail: {} };
+    if (system === EXPRESS_BASIC_GEMINI_4_SYSTEM) {
+      gemini4Called = true;
+      return { value: { reply: 'Đã ghi nhận thông tin liên hệ.' }, detail: {} };
+    }
+    throw new Error('Unexpected model call');
+  };
+  const result = await processExpressBasic(session, 'Tôi đồng ý, thông tin người gửi Nguyễn An 0912 345 678, người nhận Trần Bình 0987 654 321', call);
+  assert.equal(result.route, 'B');
+  assert.equal(result.stage, 'COLLECTING_CONTACTS');
+  assert.equal(gemini4Called, false);
+  assert.equal(result.deliveryTransition?.type, 'PAYMENT_GUIDE');
+  assert.equal(result.aiTrace?.replySource, 'RULE_BASE');
+  assert.equal(session.paymentGuideDelivery, undefined, 'must not mark SENT before outbound ack');
+  assert.equal(session.draft.senderPhone, '0912345678');
+  assert.equal(session.draft.receiverPhone, '0987654321');
+  assert.equal(session.draftVersion, startingVersion, 'contact-only changes must not version or invalidate shipping quote');
+  assert.ok(result.reply.includes('Nguyễn An'));
+  assert.ok(result.reply.includes('0912345678'));
+  assert.ok(result.reply.includes('Trần Bình'));
+  assert.ok(result.reply.includes('0987654321'));
+  assert.ok(result.reply.includes('156.000 VNĐ'));
+  assert.ok(result.reply.includes(paymentState.paymentBankId));
+  assert.ok(result.reply.includes(paymentState.paymentAccountNo));
+  assert.ok(result.reply.includes(paymentState.paymentAccountName));
+  assert.equal(result.aiTrace?.steps.some((step) => step.node === 'gemini_3_contact_extraction'), true);
+  assert.equal(result.aiTrace?.steps.some((step) => step.node === 'gemini_4_contact_reply'), false);
+  assert.doesNotMatch(JSON.stringify(result.aiTrace), /0912345678|0987654321|Nguyễn An|Trần Bình/u);
+
+  // Simulate outbound success -> SENT + CLOSED/COMPLETED
+  acknowledgeFlowDelivery(session, result.deliveryTransition);
+  assert.equal(getOrCreateSession('route-b-contacts').paymentGuideDelivery?.status, 'SENT');
+  assert.equal(session.status, 'CLOSED');
+  assert.equal(session.flow?.stage, 'COMPLETED');
+
+  // Next message must be suppressed with no Gemini call
+  const followUp = await processExpressBasic(session, 'Cảm ơn shop nhé', async () => {
+    throw new Error('Must not call Gemini after payment guide closed session');
+  });
+  assert.equal(followUp.suppressed, true);
+  assert.equal(followUp.closed, true);
+  assert.equal(followUp.reply, '');
+  clearExpressBasicSessionsForTests();
+});
+
+test('Route B continues to GE4 when fewer than 4 contact fields are valid', async () => {
+  clearExpressBasicSessionsForTests();
+  const session = readySession('route-b-partial-contacts');
+  const quote = maybeGenerateQuote(session, { source: 'CHAT' }).quote!;
+  session.quoteDelivery[String(quote.quoteVersion)] = 'SENT';
+  session.flow = { stage: 'WAITING_PRICE_ACCEPTANCE', confirmationVersion: null, confirmedShippingVersion: session.draftVersion, acceptedQuoteVersion: null };
+  let gemini4Called = false;
+  const call: ModelCall = async (system) => {
+    if (system === EXPRESS_BASIC_GEMINI_3_SYSTEM) return { value: { fields: { senderName: 'Nguyễn An', senderPhone: '0912345678', receiverName: null, receiverPhone: null }, priceAcceptance: 'ACCEPTED', shippingUpdateRequested: false, requestQuote: false, stopRequested: false, spamAssessment: { isSpam: false, reason: '' } }, detail: {} };
+    if (system === EXPRESS_BASIC_GEMINI_4_SYSTEM) {
+      gemini4Called = true;
+      return { value: { reply: 'Anh/chị cho em xin tên và SĐT người nhận ạ.' }, detail: {} };
+    }
+    throw new Error('Unexpected model call');
+  };
+  const result = await processExpressBasic(session, 'Đồng ý, người gửi Nguyễn An 0912345678', call);
+  assert.equal(gemini4Called, true);
+  assert.equal(result.deliveryTransition, undefined);
+  assert.equal(session.status, 'ACTIVE');
+  assert.equal(session.paymentGuideDelivery, undefined);
+  assert.doesNotMatch(result.reply, new RegExp(paymentState.paymentAccountNo));
+  clearExpressBasicSessionsForTests();
+});
+
+test('Route B does not send payment guide when bank configuration is incomplete', async () => {
+  clearExpressBasicSessionsForTests();
+  const savedAccountNo = paymentState.paymentAccountNo;
+  paymentState.paymentAccountNo = '';
+  try {
+    const session = readySession('route-b-missing-bank');
+    const quote = maybeGenerateQuote(session, { source: 'CHAT' }).quote!;
+    session.quoteDelivery[String(quote.quoteVersion)] = 'SENT';
+    session.flow = { stage: 'WAITING_PRICE_ACCEPTANCE', confirmationVersion: null, confirmedShippingVersion: session.draftVersion, acceptedQuoteVersion: null };
+    let gemini4Called = false;
+    const call: ModelCall = async (system) => {
+      if (system === EXPRESS_BASIC_GEMINI_3_SYSTEM) return { value: { fields: { senderName: 'Nguyễn An', senderPhone: '0912345678', receiverName: 'Trần Bình', receiverPhone: '0987654321' }, priceAcceptance: 'ACCEPTED', shippingUpdateRequested: false, requestQuote: false, stopRequested: false, spamAssessment: { isSpam: false, reason: '' } }, detail: {} };
+      if (system === EXPRESS_BASIC_GEMINI_4_SYSTEM) {
+        gemini4Called = true;
+        return { value: { reply: 'Đã ghi nhận thông tin liên hệ.' }, detail: {} };
+      }
+      throw new Error('Unexpected model call');
+    };
+    const result = await processExpressBasic(session, 'Đồng ý, đủ thông tin', call);
+    assert.equal(gemini4Called, true);
+    assert.equal(result.deliveryTransition, undefined);
+    assert.equal(session.paymentGuideDelivery, undefined);
+    assert.equal(session.status, 'ACTIVE');
+  } finally {
+    paymentState.paymentAccountNo = savedAccountNo;
+    clearExpressBasicSessionsForTests();
+  }
+});
+
+test('Route B ignores extracted contacts until the current quote is accepted', async () => {
+  clearExpressBasicSessionsForTests();
+  const session = readySession('route-b-no-acceptance');
+  const quote = maybeGenerateQuote(session, { source: 'CHAT' }).quote;
+  session.quoteDelivery[String(quote!.quoteVersion)] = 'SENT';
+  session.flow = { stage: 'WAITING_PRICE_ACCEPTANCE', confirmationVersion: null, confirmedShippingVersion: session.draftVersion, acceptedQuoteVersion: null };
+  let backendAllowsContacts = true;
+  const call: ModelCall = async (system, input) => system === EXPRESS_BASIC_GEMINI_3_SYSTEM
+    ? { value: { fields: { senderName: 'Nguyễn An', senderPhone: '0912345678', receiverName: null, receiverPhone: null }, priceAcceptance: 'NONE', shippingUpdateRequested: false, requestQuote: false, stopRequested: false, spamAssessment: { isSpam: false, reason: '' } }, detail: {} }
+    : system === EXPRESS_BASIC_GEMINI_4_SYSTEM
+      ? (backendAllowsContacts = (input as { allowContactCollection: boolean }).allowContactCollection, { value: { reply: 'Anh/chị cho biết thêm về mức giá nhé.' }, detail: {} })
+      : (() => { throw new Error('Unexpected model call'); })();
+  const result = await processExpressBasic(session, 'Thông tin người gửi Nguyễn An, 0912345678', call);
+  assert.equal(backendAllowsContacts, false);
+  assert.equal(result.deliveryTransition, undefined);
+  assert.equal(session.paymentGuideDelivery, undefined);
+  assert.equal(session.draft.senderName, null);
+  assert.equal(session.flow?.stage, 'WAITING_PRICE_ACCEPTANCE');
+  clearExpressBasicSessionsForTests();
+});
+
+test('Route B payment guide does not resend after UNKNOWN delivery or restart snapshot', async () => {
+  clearExpressBasicSessionsForTests();
+  const owner = { channel: 'ZALO' as const, oaId: 'oa-pg-test', customerId: 'cust-pg', recipientUserId: 'cust-pg', conversationSessionId: 'conv-pg' };
+  const session = getOrCreateZaloSession(owner, [owner.customerId]).session;
+  updateDraft(session, fullDraft([{ weight: 1, weightUnit: 'kg' }]), 'FORM');
+  setValidatedAddresses(session);
+  const quote = maybeGenerateQuote(session, { source: 'CHAT' }).quote!;
+  session.quoteDelivery[String(quote.quoteVersion)] = 'SENT';
+  session.flow = { stage: 'COLLECTING_CONTACTS', confirmationVersion: null, confirmedShippingVersion: session.draftVersion, acceptedQuoteVersion: quote.quoteVersion };
+  session.draft.senderName = 'Nguyễn An';
+  session.draft.senderPhone = '0912345678';
+  session.draft.receiverName = 'Trần Bình';
+  session.draft.receiverPhone = '0987654321';
+
+  // Case A: failed/uncertain send leaves status UNKNOWN and session ACTIVE, no auto-resend
+  session.paymentGuideDelivery = { status: 'UNKNOWN', quoteVersion: quote.quoteVersion, updatedAt: Date.now() };
+  let gemini4Called = false;
+  const call: ModelCall = async (system) => {
+    if (system === EXPRESS_BASIC_GEMINI_3_SYSTEM) return { value: { fields: { senderName: null, senderPhone: null, receiverName: null, receiverPhone: null }, priceAcceptance: 'NONE', shippingUpdateRequested: false, requestQuote: false, stopRequested: false, spamAssessment: { isSpam: false, reason: '' } }, detail: {} };
+    if (system === EXPRESS_BASIC_GEMINI_4_SYSTEM) {
+      gemini4Called = true;
+      return { value: { reply: 'Dạ em đang kiểm tra lại ạ.' }, detail: {} };
+    }
+    throw new Error('Unexpected model call');
+  };
+  const unknownRes = await processExpressBasic(session, 'Có nhận được chưa?', call);
+  assert.equal(unknownRes.deliveryTransition, undefined);
+  assert.equal(gemini4Called, true);
+  assert.equal(session.paymentGuideDelivery?.status, 'UNKNOWN');
+  assert.equal(session.status, 'ACTIVE');
+
+  // Case B: restore snapshot with UNKNOWN -> still never resends
+  const snapshot = structuredClone(session);
+  delete (snapshot as { formToken?: string | null }).formToken;
+  clearExpressBasicSessionsForTests();
+  const restored = restoreZaloSessionSnapshot(snapshot);
+  assert.ok(restored);
+  assert.equal(restored!.paymentGuideDelivery?.status, 'UNKNOWN');
+  const afterRestore = await processExpressBasic(restored!, 'Alo?', call);
+  assert.equal(afterRestore.deliveryTransition, undefined);
+  clearExpressBasicSessionsForTests();
+});
+
+test('Web Chat Test router sends Rule Base payment guide, acks delivery, and locks session', async () => {
+  clearExpressBasicSessionsForTests();
+  const experimentId = 'web-payment-guide-test';
+  const session = getOrCreateSession(experimentId);
+  updateDraft(session, fullDraft([{ weight: 1, weightUnit: 'kg' }]), 'FORM');
+  setValidatedAddresses(session);
+  const quote = maybeGenerateQuote(session, { source: 'CHAT' }).quote!;
+  session.quoteDelivery[String(quote.quoteVersion)] = 'SENT';
+  session.flow = { stage: 'COLLECTING_CONTACTS', confirmationVersion: null, confirmedShippingVersion: session.draftVersion, acceptedQuoteVersion: quote.quoteVersion };
+  session.draft.senderName = 'Nguyễn An';
+  session.draft.senderPhone = '0912345678';
+  session.draft.receiverName = 'Trần Bình';
+  session.draft.receiverPhone = '0987654321';
+
+  const workflow = createQuoteWorkflowService({
+    store: { load: () => [], save: () => {} },
+    sessions: { get: (id) => id === session.sessionId ? session : undefined },
+    listOps: async () => [],
+    listSuppliers: async () => [],
+    send: async () => true,
+  });
+  const app = express();
+  app.use(express.json());
+  app.use(createExpressBasicRouter({
+    quoteWorkflow: workflow,
+    processExpressBasic: async (s, msg, _call, opts) => processExpressBasic(s, msg, async (system) => {
+      if (system === EXPRESS_BASIC_GEMINI_3_SYSTEM) return { value: { fields: { senderName: null, senderPhone: null, receiverName: null, receiverPhone: null }, priceAcceptance: 'NONE', shippingUpdateRequested: false, requestQuote: false, stopRequested: false, spamAssessment: { isSpam: false, reason: '' } }, detail: {} };
+      throw new Error('Unexpected model call');
+    }, opts),
+  }));
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  try {
+    const first = await fetch(`http://127.0.0.1:${address.port}/api/express-basic/playground`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ experimentId, messageId: 'm1', message: 'Xác nhận giúp em' }),
+    });
+    assert.equal(first.status, 200);
+    const body1 = await first.json();
+    assert.equal(body1.deliveryTransition?.type, 'PAYMENT_GUIDE');
+    assert.equal(body1.closed, true);
+    assert.equal(body1.stage, 'COMPLETED');
+    assert.ok(body1.reply.includes(paymentState.paymentAccountNo));
+    assert.equal(session.paymentGuideDelivery?.status, 'SENT');
+    assert.equal(session.status, 'CLOSED');
+
+    const second = await fetch(`http://127.0.0.1:${address.port}/api/express-basic/playground`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ experimentId, messageId: 'm2', message: 'Nhắn thêm lần nữa' }),
+    });
+    assert.equal(second.status, 200);
+    const body2 = await second.json();
+    assert.equal(body2.suppressed, true);
+    assert.equal(body2.closed, true);
+    assert.equal(body2.reply, '');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    clearExpressBasicSessionsForTests();
+  }
 });
 
 test('quantity-only draft change increments version and passes group total weight to pricing exactly once', () => {

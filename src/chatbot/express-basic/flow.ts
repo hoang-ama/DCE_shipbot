@@ -62,6 +62,21 @@ export function acknowledgeFlowDelivery(session: ExpressBasicSession, transition
     flow.summaryDeliveredVersion = transition.draftVersion;
     return;
   }
+  if (transition.type === 'PAYMENT_GUIDE') {
+    const quote = getValidCurrentQuote(session);
+    if (!quote || quote.quoteVersion !== transition.quoteVersion || quote.draftVersion !== session.draftVersion
+      || flow.confirmedShippingVersion !== session.draftVersion
+      || flow.acceptedQuoteVersion !== quote.quoteVersion) return;
+    if (session.paymentGuideDelivery?.status === 'SENT') return;
+    session.paymentGuideDelivery = {
+      status: 'SENT',
+      quoteVersion: transition.quoteVersion,
+      updatedAt: Date.now(),
+    };
+    flow.stage = 'COMPLETED';
+    session.status = 'CLOSED';
+    return;
+  }
   const validation = getCurrentValidation(session);
   if (validation.status !== 'VALID' || validation.rejected.length) return;
   if (transition.type === 'SHIPPING_CONFIRMATION') {

@@ -300,7 +300,7 @@ test('Shipbot Compose and deployment preserve production identity and safe integ
   assert.ok(compose.includes('ZALO_APP_ID: ${ZALO_APP_ID:-}'));
   assert.ok(compose.includes('ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}'));
   assert.doesNotMatch(compose, /ZALO_OA_ACCESS_TOKEN|ZALO_REFRESH_TOKEN/u);
-  assert.ok(compose.includes('ZALO_TOKEN_OWNER: ${ZALO_TOKEN_OWNER:-true}'));
+  assert.equal(compose.includes('ZALO_TOKEN_OWNER'), false);
   assert.ok(compose.includes('ZALO_WEBHOOK_RELAY_ONLY: "false"'));
   assert.ok(compose.includes('ZALO_WEBHOOK_FORWARD_ENABLED: ${ZALO_WEBHOOK_FORWARD_ENABLED:-true}'));
   assert.ok(compose.includes('ZALO_WEBHOOK_FORWARD_URL: ${ZALO_WEBHOOK_FORWARD_URL:-http://dce-test-bot-relay:2700/api/internal/zalo/webhook}'));

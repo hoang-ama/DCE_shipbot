@@ -148,7 +148,7 @@ router.post('/api/express-basic/playground', async (req, res) => {
         processed.route = processed.deliveryTransition?.type === 'SUMMARY' ? 'A' : getCurrentRoute(working);
         processed.stage = working.flow?.stage;
         processed.closed = working.status === 'CLOSED';
-        processed.aiTrace?.steps.push({ node: processed.deliveryTransition?.type === 'SUMMARY' ? 'summary_delivery' : 'quote_delivery', status: 'info', reason: processed.deliveryTransition ? 'WEB_TEST_RESPONSE_ACKNOWLEDGED' : 'NO_FLOW_TRANSITION', detail: { channel: 'WEB_TEST', deliveryTransition: processed.deliveryTransition?.type ?? null, route: processed.route, stage: processed.stage } });
+        processed.aiTrace?.steps.push({ node: processed.deliveryTransition?.type === 'SUMMARY' ? 'summary_delivery' : processed.deliveryTransition?.type === 'PAYMENT_GUIDE' ? 'payment_guide_delivery' : 'quote_delivery', status: 'info', reason: processed.deliveryTransition ? 'WEB_TEST_RESPONSE_ACKNOWLEDGED' : 'NO_FLOW_TRANSITION', detail: { channel: 'WEB_TEST', deliveryTransition: processed.deliveryTransition?.type ?? null, route: processed.route, stage: processed.stage } });
       }
       if (processed.newOrder) {
         workflowCancelSessionId = session.sessionId;

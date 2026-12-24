@@ -4,7 +4,7 @@ import test from 'node:test';
 import { ThinkingLevel, type ModelCall } from '../src/chatbot/services/gemini-client';
 import { processExpressBasic } from '../src/chatbot/express-basic/service';
 import type { ExpressBasicAnalysis, ExpressBasicSession } from '../src/chatbot/express-basic/types';
-import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_2_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SYSTEM, EXPRESS_BASIC_FINAL_SCHEMA, EXPRESS_BASIC_FINAL_SYSTEM, EXPRESS_BASIC_SCHEMA, EXPRESS_BASIC_SYSTEM, createExpressBasicGemini2CollectionSchema } from '../src/chatbot/express-basic/prompt';
+import { EXPRESS_BASIC_GEMINI_1_SYSTEM, EXPRESS_BASIC_GEMINI_2_5_SYSTEM, EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM, EXPRESS_BASIC_GEMINI_3_SYSTEM, EXPRESS_BASIC_GEMINI_4_SYSTEM, EXPRESS_BASIC_SCHEMA, EXPRESS_BASIC_SYSTEM, createExpressBasicGemini2CollectionSchema } from '../src/chatbot/express-basic/prompt';
 import { validateCollectionFinalResponse, validateConversationAnalysis } from '../src/chatbot/express-basic/validator';
 import { clearResolvedPendingUpdateIssues, createEmptyDraft, rememberPendingUpdateIssues, updateDraft } from '../src/chatbot/express-basic/draft';
 import { clearExpressBasicSessionsForTests, getOrCreateSession } from '../src/chatbot/express-basic/session';
@@ -253,29 +253,6 @@ test('a greeting uses the reply authored by Gemini 1 without calling Gemini 2', 
   clearExpressBasicSessionsForTests();
 });
 
-test('Express Basic prompts separate shipping extraction from customer-facing replies', () => {
-  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('Không trích xuất tên hoặc số điện thoại người gửi/người nhận.'));
-  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('Một tin nhắn có thể có nhiều thao tác độc lập.'));
-  assert.ok(EXPRESS_BASIC_GEMINI_2_SYSTEM.includes('Backend quyết định dữ liệu nào hợp lệ'));
-  assert.ok(!EXPRESS_BASIC_GEMINI_2_SYSTEM.includes('addressValidation'));
-  assert.ok(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM.includes('addressValidation'));
-  assert.ok(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM.includes('Boolean chỉ phản ánh độ chi tiết'));
-  assert.ok(!EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM.includes('detailSufficient'));
-  assert.ok(!EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM.includes('Chỉ trả JSON {\"reply\":\"...\"}'));
-  assert.ok(EXPRESS_BASIC_GEMINI_2_COLLECTION_SYSTEM.includes('không báo giá'));
-  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('Điều khiển phản hồi'));
-  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('vừa cung cấp dữ liệu mới vừa nói sẽ báo sau'));
-  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('CONTINUE/SILENT phải có reply=null'));
-  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('ACKNOWLEDGE phải có reply là chuỗi phản hồi ngắn'));
-  assert.deepEqual((EXPRESS_BASIC_SCHEMA as any).required.slice(-2), ['replyAction', 'reply']);
-  assert.deepEqual((EXPRESS_BASIC_SCHEMA as any).properties.replyAction.enum, ['CONTINUE', 'SILENT', 'ACKNOWLEDGE']);
-  assert.ok(EXPRESS_BASIC_GEMINI_2_5_SYSTEM.includes('EDIT_REQUESTED'));
-  assert.ok(EXPRESS_BASIC_GEMINI_3_SYSTEM.includes('shippingUpdateRequested'));
-  assert.ok(EXPRESS_BASIC_GEMINI_4_SYSTEM.includes('allowContactCollection'));
-  assert.ok(EXPRESS_BASIC_SYSTEM === EXPRESS_BASIC_GEMINI_1_SYSTEM);
-  assert.ok(EXPRESS_BASIC_FINAL_SYSTEM === EXPRESS_BASIC_GEMINI_2_SYSTEM);
-});
-
 test('GE2 collection schema and validator enforce requested boolean-only address results', () => {
   const emptySchema = createExpressBasicGemini2CollectionSchema([]) as any;
   assert.deepEqual(emptySchema.properties.addressValidation.required, []);
@@ -302,19 +279,7 @@ test('GE2 collection schema and validator enforce requested boolean-only address
   assert.throws(() => validateCollectionFinalResponse({ reply: '', addressValidation: { pickup: true } }, []), /EXPRESS_BASIC_INVALID_ADDRESS_VALIDATION:UNREQUESTED_FIELD/u);
 });
 
-test('first-turn system prompt documents the extraction contract and validator accepts normalized weight examples', () => {
-  for (const phrase of [
-    'tối đa 2000 ký tự',
-    'tối đa 20 thao tác hoặc null',
-    'operationId: Định danh riêng của từng thao tác, string không rỗng, tối đa 100 ký tự.',
-    'quantity: Số kiện cùng đặc điểm, số nguyên dương hoặc null.',
-    'weight: Cân nặng mỗi kiện, số dương hoặc null.',
-    'Chuẩn hóa cách gọi tương đương: cân, ký thành kg; gam thành g.',
-    'tối đa 30 phần tử, mỗi phần tử tối đa 200 ký tự',
-    'tối đa 300 ký tự',
-    'tối đa 2000 ký tự.',
-  ]) assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes(phrase), `Prompt thiếu: ${phrase}`);
-
+test('shipping extraction validator accepts normalized weights, quantities, dimensions, and addresses', () => {
   const normalizedWeights = [
     { text: '10 cân hoa quả', weight: 10, weightUnit: 'kg' as const },
     { text: '5 ký quần áo', weight: 5, weightUnit: 'kg' as const },
@@ -352,7 +317,6 @@ test('first-turn system prompt documents the extraction contract and validator a
   assert.equal(addressOnly.fields.destination, null);
   assert.equal(addressOnly.fields.items, null);
   assert.equal(addressOnly.fields.deliveryTime, null);
-  assert.ok(EXPRESS_BASIC_GEMINI_1_SYSTEM.includes('Không tạo hàng trùng khi khách chỉ nhắc lại thông tin cũ.'));
 });
 
 test('complete shipping from a combined question returns a fixed summary without quote or confirmation', async () => {

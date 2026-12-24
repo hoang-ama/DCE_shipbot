@@ -1,5 +1,6 @@
 import { maybeGenerateQuote } from '../pricing/service';
 import { validateShippingCollectionDraft } from '../service';
+import { acknowledgeFlowDelivery, ensureFlow } from '../flow';
 import type { ExpressBasicSession, ExpressSessionOwner } from '../types';
 import type { QuoteRecord } from '../pricing/types';
 import type {
@@ -100,7 +101,7 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
   const locks = new Map<string, Promise<void>>();
   let timer: ReturnType<typeof setInterval> | undefined;
 
-  const persist = () => dependencies.store.save([...states.values()].filter((state) => state.channel === 'PRODUCTION'));
+  const persist = () => dependencies.store.save([...states.values()]);
   const record = (state: QuoteWorkflowState, name: string, detail?: Record<string, unknown>) => {
     dependencies.recordEvent?.({ name, sessionId: state.sessionId, status: state.status, draftVersion: state.draftVersion, at: now(), ...(detail ? { detail } : {}) });
   };
@@ -265,7 +266,17 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
       const versionChanged = state.draftVersion !== session.draftVersion;
       const becameValid = state.status === 'PAUSED' && valid;
       const becameInvalid = (state.status === 'WAITING_OPS' || state.status === 'WAITING_SUPPLIER') && !valid;
-      if (!changed && !versionChanged && !becameValid && !becameInvalid) return state;
+      if (!changed && !versionChanged && !becameValid && !becameInvalid) {
+        // Contacts and route state do not affect quote pricing, but must survive restart.
+        const latestSnapshot = JSON.stringify(state.sessionSnapshot);
+        const nextSnapshot = JSON.stringify(snapshotSession(session));
+        if (latestSnapshot !== nextSnapshot) {
+          state.sessionSnapshot = snapshotSession(session);
+          state.updatedAt = now();
+          persist();
+        }
+        return state;
+      }
       if (!changed && versionChanged && !becameValid && !becameInvalid) {
         state.draft = structuredClone(session.draft);
         state.draftVersion = session.draftVersion;
@@ -367,6 +378,14 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
       const sent = delivery.isCurrent() && await dependencies.send(delivery, state, recipientIdFor(state));
       state.customerDeliveryStatus = sent ? 'SENT' : 'FAILED';
       const latestSession = dependencies.sessions.get(state.sessionId);
+      if (sent && latestSession && ownerMatches(latestSession.owner, state.owner) && state.quoteRecord?.status === 'SUCCESS'
+        && state.quoteRecord.draftVersion === state.draftVersion && latestSession.draftVersion === state.draftVersion) {
+        const flow = ensureFlow(latestSession);
+        flow.confirmedShippingVersion = state.draftVersion;
+        latestSession.quoteDelivery[String(state.quoteRecord.quoteVersion)] = 'SENT';
+        acknowledgeFlowDelivery(latestSession, { type: 'QUOTE', draftVersion: state.draftVersion, quoteVersion: state.quoteRecord.quoteVersion });
+        record(state, 'ROUTE_A_TO_B', { quoteVersion: state.quoteRecord.quoteVersion, draftVersion: state.draftVersion });
+      }
       if (latestSession && ownerMatches(latestSession.owner, state.owner)) state.sessionSnapshot = snapshotSession(latestSession);
       state.updatedAt = now();
       persist();
@@ -423,7 +442,7 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
     async restore(): Promise<void> {
       states.clear();
       for (const state of dependencies.store.load()) {
-        if (!state?.sessionId || state.channel !== 'PRODUCTION' || state.owner?.channel !== 'ZALO') continue;
+        if (!state?.sessionId || !((state.channel === 'PRODUCTION' && state.owner?.channel === 'ZALO') || (state.channel === 'WEB_TEST' && state.owner?.channel === 'WEB_TEST'))) continue;
         states.set(state.sessionId, state);
       }
       for (const state of [...states.values()]) {
@@ -435,6 +454,20 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
             persist();
             record(state, 'SYSTEM_QUOTE_DELIVERY_UNKNOWN_AFTER_RESTART');
           }
+          let deliveredSession = dependencies.sessions.get(state.sessionId);
+          if (!deliveredSession && dependencies.sessions.restore) deliveredSession = dependencies.sessions.restore(state);
+          if (sessionOwnerIsCurrent(state, deliveredSession)) {
+            if (state.customerDeliveryStatus === 'SENT' && state.quoteRecord?.status === 'SUCCESS'
+              && state.quoteRecord.draftVersion === state.draftVersion && deliveredSession.draftVersion === state.draftVersion) {
+              ensureFlow(deliveredSession).confirmedShippingVersion = state.draftVersion;
+              deliveredSession.quoteDelivery[String(state.quoteRecord.quoteVersion)] = 'SENT';
+              acknowledgeFlowDelivery(deliveredSession, { type: 'QUOTE', draftVersion: state.draftVersion, quoteVersion: state.quoteRecord.quoteVersion });
+              record(state, 'ROUTE_B_RESTORED_AFTER_CONFIRMED_QUOTE_DELIVERY', { quoteVersion: state.quoteRecord.quoteVersion });
+            }
+            state.sessionSnapshot = snapshotSession(deliveredSession);
+            state.updatedAt = now();
+          }
+          persist();
           continue;
         }
         let current = dependencies.sessions.get(state.sessionId);

@@ -2,7 +2,7 @@ import './setup';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clearExpressBasicSessionsForTests, ensureFormToken, getOrCreateZaloSession, getSessionByFormToken, getTestExpressSession, getZaloSessionForCrm, isCurrentSession } from '../src/chatbot/express-basic/session';
-import { addAuthenticatedAliases, clearTestSessionsForTests, findTestSession, getTestSessionById, isCurrentTestSession, recordTestTrace, startTestSession } from '../src/chatbot/conversation/test-session';
+import { addAuthenticatedAliases, clearTestSessionsForTests, findTestSession, getTestSessionById, isCurrentTestSession, isPublicTestEnabled, recordTestTrace, startTestSession } from '../src/chatbot/conversation/test-session';
 
 function withTestOwner(testSession: ReturnType<typeof startTestSession>['session']) {
   return {
@@ -16,6 +16,19 @@ function withTestOwner(testSession: ReturnType<typeof startTestSession>['session
     testExpiresAt: testSession.expiresAt,
   };
 }
+
+test('#test sandbox is enabled by default and can be explicitly disabled', () => {
+  const previous = process.env.ZALO_TEST_OPEN;
+  try {
+    delete process.env.ZALO_TEST_OPEN;
+    assert.equal(isPublicTestEnabled(), true);
+    process.env.ZALO_TEST_OPEN = 'false';
+    assert.equal(isPublicTestEnabled(), false);
+  } finally {
+    if (previous === undefined) delete process.env.ZALO_TEST_OPEN;
+    else process.env.ZALO_TEST_OPEN = previous;
+  }
+});
 
 test('two customers receive isolated, fixed 30-minute sandbox sessions', () => {
   const previous = process.env.ZALO_TEST_OPEN;

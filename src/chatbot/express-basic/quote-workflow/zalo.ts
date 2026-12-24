@@ -10,7 +10,7 @@ import { recordCrmInteraction } from '../../../modules/customer/service';
 import { zaloUserSessions } from '../../conversation/state';
 import { findExistingConversationSession, isSessionExpired24h, saveSessionsCache } from '../../conversation/service';
 import { expressDraftToCrmInfo } from '../crm-adapter';
-import { getExperimentSession, getSession, isCurrentSession, restoreZaloSessionSnapshot, withSessionLock } from '../session';
+import { getExperimentSession, getSession, isCurrentSession, restoreWebTestSessionSnapshot, restoreZaloSessionSnapshot, withSessionLock } from '../session';
 import { maybeGenerateQuote } from '../pricing/service';
 import { validateShippingCollectionDraft } from '../service';
 import { createQuoteWorkflowFileStore } from './storage';
@@ -126,7 +126,9 @@ export function createZaloQuoteWorkflowService(overrides: ZaloQuoteWorkflowOverr
       get: getExpressSession,
       restore: overrides.restoreSession || ((state) => {
         const snapshot = state.sessionSnapshot;
-        if (!snapshot || !isConversationOwnerCurrent(state.owner)) return undefined;
+        if (!snapshot) return undefined;
+        if (state.owner.channel === 'WEB_TEST') return restoreWebTestSessionSnapshot(snapshot);
+        if (!isConversationOwnerCurrent(state.owner)) return undefined;
         return restoreZaloSessionSnapshot(snapshot);
       }),
       isCurrent: (session, owner) => (overrides.isCurrent

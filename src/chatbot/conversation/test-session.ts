@@ -47,7 +47,7 @@ const expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const aliasKey = (oaId: string, customerId: string) => JSON.stringify([oaId, customerId]);
 
 export function isPublicTestEnabled(): boolean {
-  return process.env.ZALO_TEST_OPEN === 'true';
+  return process.env.ZALO_TEST_OPEN !== 'false';
 }
 
 export function getTestSessionById(id: string, now = Date.now()): TestSandboxSession | undefined {

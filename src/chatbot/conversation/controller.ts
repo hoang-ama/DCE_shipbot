@@ -516,6 +516,19 @@ export async function handleZaloConversationEvent(
 
         if (result.reply.trim()) {
           if (!await generationStillCurrent('BEFORE_SEND')) return;
+          if (result.deliveryTransition?.type === 'PAYMENT_GUIDE') {
+            if (expressSession.paymentGuideDelivery && expressSession.paymentGuideDelivery.status !== 'FAILED') {
+              console.info(`[Express Basic Zalo] Payment guide suppressed session=${expressSession.sessionId} status=${expressSession.paymentGuideDelivery.status}`);
+              if (messageId) storeIdempotentResult(expressSession.sessionId, messageId, { ...result, reply: '', suppressed: true });
+              return;
+            }
+            expressSession.paymentGuideDelivery = {
+              status: 'SENDING',
+              quoteVersion: result.deliveryTransition.quoteVersion,
+              updatedAt: Date.now(),
+            };
+            saveSessionsCache();
+          }
           const sent = await sendChatbotReply(userId, result.reply);
           if (sent) {
             acknowledgeFlowDelivery(expressSession, result.deliveryTransition);
@@ -527,7 +540,8 @@ export async function handleZaloConversationEvent(
             if (!await generationStillCurrent('AFTER_SEND')) return;
             result.route = result.deliveryTransition?.type === 'SUMMARY' ? 'A' : (expressSession.flow?.stage === 'WAITING_PRICE_ACCEPTANCE' || expressSession.flow?.stage === 'COLLECTING_CONTACTS') ? 'B' : 'A';
             result.stage = expressSession.flow?.stage;
-            result.aiTrace?.steps.push({ node: result.deliveryTransition?.type === 'SUMMARY' ? 'summary_delivery' : 'quote_delivery', status: 'info', reason: result.deliveryTransition ? 'ZALO_OUTBOUND_ACKNOWLEDGED' : 'NO_FLOW_TRANSITION', detail: { route: result.route, stage: result.stage, transition: result.deliveryTransition?.type ?? null } });
+            result.closed = expressSession.status === 'CLOSED';
+            result.aiTrace?.steps.push({ node: result.deliveryTransition?.type === 'SUMMARY' ? 'summary_delivery' : result.deliveryTransition?.type === 'PAYMENT_GUIDE' ? 'payment_guide_delivery' : 'quote_delivery', status: 'info', reason: result.deliveryTransition ? 'ZALO_OUTBOUND_ACKNOWLEDGED' : 'NO_FLOW_TRANSITION', detail: { route: result.route, stage: result.stage, transition: result.deliveryTransition?.type ?? null } });
             expressSession.history.push({ role: 'model', content: result.reply });
             if (result.formPath) expressSession.formSent = true;
             expressSession.updatedAt = Date.now();
@@ -543,6 +557,14 @@ export async function handleZaloConversationEvent(
               session.expressBasicSummaryStatus = 'UNKNOWN';
               session.expressBasicSummaryAt = Date.now();
               await persistConversationSession(allLinkedIds);
+            }
+            if (result.deliveryTransition?.type === 'PAYMENT_GUIDE') {
+              expressSession.paymentGuideDelivery = {
+                status: 'UNKNOWN',
+                quoteVersion: result.deliveryTransition.quoteVersion,
+                updatedAt: Date.now(),
+              };
+              saveSessionsCache();
             }
             console.info(`[Express Basic Zalo] Reply not delivered session=${expressSession.sessionId} formSent=false`);
             if (messageId) storeIdempotentResult(expressSession.sessionId, messageId, { ...result, reply: '', formSent: expressSession.formSent, suppressed: true });

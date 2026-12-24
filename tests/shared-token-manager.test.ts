@@ -94,14 +94,27 @@ test('shared token manager persists one coherent pair and reports partial outcom
     assert.equal(tokenState.currentZaloAccessToken, second.access_token);
   });
 
-  await t.test('refresh remains locked until ownership is explicitly confirmed', async () => {
+  await t.test('refresh starts for the synchronized pair without an owner environment flag', async () => {
+    const previousAppId = process.env.ZALO_APP_ID;
+    const previousAppSecret = process.env.ZALO_APP_SECRET;
+    process.env.ZALO_APP_ID = 'mock-app-id';
+    process.env.ZALO_APP_SECRET = 'mock-app-secret';
+    tokenState.oaId = 'mock-oa-id';
+    tokenState.oaName = 'Mock OA';
+    tokenState.currentZaloAccessToken = pair('current').access_token;
+    tokenState.currentZaloRefreshToken = pair('current').refresh_token;
+    shared.sharedTokenStatus.state = 'SYNCED';
     let oauthCalls = 0;
     manager.configureTokenRefreshFetch(async () => {
       oauthCalls++;
       return new Response('{}');
     });
     assert.equal(await manager.refreshZaloAccessToken('manual_refresh'), null);
-    assert.equal(oauthCalls, 0);
+    assert.equal(oauthCalls, 1);
+    if (previousAppId === undefined) delete process.env.ZALO_APP_ID;
+    else process.env.ZALO_APP_ID = previousAppId;
+    if (previousAppSecret === undefined) delete process.env.ZALO_APP_SECRET;
+    else process.env.ZALO_APP_SECRET = previousAppSecret;
   });
 
   databaseState.dbPool = null;

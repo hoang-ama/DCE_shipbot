@@ -47,14 +47,16 @@ test('Shipbot environment defaults are validated at their configured source', ()
 
   // These values are owned by Shipbot Compose or runtime defaults, not duplicated in .env.example.
   for (const key of [
-    'ZALO_TOKEN_OWNER',
     'ZALO_WEBHOOK_SIGNATURE_SECRET',
     'CALL_MONITORING_AMI_ENABLED',
     'ZALO_WEBHOOK_FORWARD_ENABLED',
   ]) {
     assert.ok(!keys.includes(key), `${key} should not be duplicated in .env.example`);
   }
-  assert.match(compose, /^      ZALO_TOKEN_OWNER: \$\{ZALO_TOKEN_OWNER:-true\}$/m);
+  assert.doesNotMatch(compose, /ZALO_TOKEN_OWNER/u);
+  assert.match(runtimeConfig, /tokenMode:\s*'local_owner'/u);
+  assert.match(runtimeConfig, /refresh:\s*true/u);
+  assert.doesNotMatch(runtimeConfig, /ZALO_TOKEN_OWNER|refreshOwnershipConfirmed/u);
   assert.match(compose, /^      ZALO_WEBHOOK_SIGNATURE_SECRET: \$\{ZALO_WEBHOOK_SIGNATURE_SECRET:-\}$/m);
   assert.match(compose, /^      CALL_MONITORING_AMI_ENABLED: \$\{CALL_MONITORING_AMI_ENABLED:-true\}$/m);
   assert.match(compose, /^      ZALO_WEBHOOK_FORWARD_ENABLED: \$\{ZALO_WEBHOOK_FORWARD_ENABLED:-true\}$/m);

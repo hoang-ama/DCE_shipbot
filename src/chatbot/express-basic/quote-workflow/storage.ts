@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { QuoteWorkflowState, QuoteWorkflowStore } from './types';
 
-/** Atomic, owner-only persistence for production Zalo workflow state. */
+/** Atomic, owner-only persistence for production and isolated Web Chat Test workflows. */
 export function createQuoteWorkflowFileStore(filePath: string): QuoteWorkflowStore {
   const file = path.resolve(filePath);
   return {

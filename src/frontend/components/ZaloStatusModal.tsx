@@ -25,8 +25,6 @@ interface ZaloStatusData {
   tokenValid: boolean | null;
   smsGateway?: { configured: boolean; connected?: boolean | null; statusEndpoint?: string };
   tokenProviderAvailable?: boolean;
-  tokenOwner?: string;
-  refreshOwner?: string;
   localRefreshEnabled?: boolean;
   localTokenPersistence?: boolean;
   tokenAgeHours?: number | null;

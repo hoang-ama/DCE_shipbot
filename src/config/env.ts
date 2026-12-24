@@ -7,7 +7,7 @@ dotenv.config({ path: path.join(ROOT_DIR, '.env') });
 export let liveZalo = runtime.zalo.live;
 export const tokenMode = runtime.zalo.tokenMode;
 export const allowRefresh = tokenMode === 'local_owner' &&
-  runtime.zalo.refresh && runtime.zalo.refreshOwnershipConfirmed;
+  runtime.zalo.refresh;
 
 export function setZaloLive(enabled: boolean): void {
   runtime.zalo.live = enabled;

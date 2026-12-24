@@ -107,7 +107,7 @@ test('production fails closed if Basic Auth credentials are missing', () => {
   });
 });
 
-test('legacy OAuth, refresh, and direct token mutation remain owner-gated', () => {
+test('legacy OAuth and direct token mutation endpoints remain unavailable in Shipbot', () => {
   withAdminEnv(() => {
     const auth = `Basic ${Buffer.from('admin:0123456789abcdef0123456789abcdef').toString('base64')}`;
     for (const path of [

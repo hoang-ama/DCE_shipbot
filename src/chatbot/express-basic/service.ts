@@ -19,6 +19,7 @@ import { canCollectContacts, ensureFlow, getCurrentRoute, parseExactPriceAccepta
 import { normalizeFormWeight } from '../../modules/forms/express/validator';
 import { isAllowedGoogleMapsUrl } from '../../shared/data/googleMapsLinks';
 import { extractGoogleMapsUrl } from './info/address-display';
+import { paymentState } from '../../modules/payment/state';
 
 type GeminiTraceMetrics = Pick<AITrace, 'thinkingLevel' | 'thoughtsTokenCount' | 'promptTokenCount' | 'candidatesTokenCount' | 'totalTokenCount'>;
 type TokenTotals = { thoughtsTokenCount: number; promptTokenCount: number; candidatesTokenCount: number; totalTokenCount: number };
@@ -132,6 +133,43 @@ function applyContacts(draft: ExpressBasicDraft, fields: ExpressBasicAnalysis['f
 
 function currentMissingContactFields(draft: ExpressBasicDraft): string[] {
   return CONTACT_FIELDS.filter((field) => !draft[field]);
+}
+
+function getConfiguredPaymentBank(): { bankName: string; accountNo: string; accountName: string } | null {
+  const bankName = String(paymentState.paymentBankId || '').trim();
+  const accountNo = String(paymentState.paymentAccountNo || '').trim();
+  const accountName = String(paymentState.paymentAccountName || '').trim();
+  if (!bankName || !accountNo || !accountName) return null;
+  return { bankName, accountNo, accountName };
+}
+
+function formatContactAndPaymentConfirmation(
+  draft: ExpressBasicDraft,
+  acceptedPriceVnd: number,
+  bank: { bankName: string; accountNo: string; accountName: string },
+): string {
+  const acceptedPrice = new Intl.NumberFormat('vi-VN').format(Math.round(acceptedPriceVnd));
+  return [
+    'Dạ, Đi Chung xác nhận thông tin liên hệ của chuyến hàng:',
+    '',
+    '📦 Người gửi:',
+    `- Họ tên: ${draft.senderName}`,
+    `- Số điện thoại: ${draft.senderPhone}`,
+    '',
+    '📍 Người nhận:',
+    `- Họ tên: ${draft.receiverName}`,
+    `- Số điện thoại: ${draft.receiverPhone}`,
+    '',
+    `💰 Cước vận chuyển: ${acceptedPrice} VNĐ`,
+    '',
+    'Sau khi giao hàng hoàn tất, anh/chị có thể thanh toán bằng tiền mặt hoặc chuyển khoản theo thông tin sau:',
+    '',
+    `- Ngân hàng: ${bank.bankName}`,
+    `- Số tài khoản: ${bank.accountNo}`,
+    `- Chủ tài khoản: ${bank.accountName}`,
+    '',
+    'Cảm ơn anh/chị đã sử dụng dịch vụ Đi Chung!',
+  ].join('\n');
 }
 
 function labelField(field: string): string {
@@ -629,7 +667,142 @@ async function processExpressBasicCollection(
   }
 }
 
+async function processExpressBasicRouteB(session: ExpressBasicSession, message: string, call: ModelCall, options: ExpressBasicProcessOptions): Promise<ExpressBasicResponse | undefined> {
+  const startedAt = Date.now();
+  const flow = ensureFlow(session);
+  const steps: AITraceStep[] = [{ node: 'express_route', status: 'info', reason: 'ROUTE_SELECTED', detail: { route: 'B', stage: flow.stage, draftVersion: session.draftVersion } }];
+  const totals: TokenTotals = { thoughtsTokenCount: 0, promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 };
+  const quote = getValidCurrentQuote(session);
+  if (!quote || quote.draftVersion !== session.draftVersion || session.quoteDelivery[String(quote.quoteVersion)] !== 'SENT' || flow.confirmedShippingVersion !== session.draftVersion) return undefined;
+  const assertCurrent = async () => {
+    if (options.shouldContinue && !await options.shouldContinue()) throw new Error('EXPRESS_BASIC_SUPERSEDED');
+  };
+
+  const exactAcceptance = flow.stage === 'WAITING_PRICE_ACCEPTANCE' ? parseExactPriceAcceptance(message) : null;
+  let analysis: ExpressContactAnalysis;
+  if (exactAcceptance) {
+    analysis = { fields: { senderName: null, senderPhone: null, receiverName: null, receiverPhone: null }, priceAcceptance: exactAcceptance, shippingUpdateRequested: false, requestQuote: false, stopRequested: false, spamAssessment: { isSpam: false, reason: 'EXACT_FLOW_ACCEPTANCE_COMMAND' } };
+    steps.push({ node: 'price_acceptance', status: 'info', reason: `EXACT_${exactAcceptance}`, detail: { source: 'BACKEND_RULE', quoteVersion: quote.quoteVersion, draftVersion: session.draftVersion } });
+  } else {
+    const history = recentHistory(session.history, message).slice(-7);
+    const input = { message, history, currentDraft: session.draft, currentQuote: quote, quoteHistory: session.quoteHistory.slice(-5), stage: flow.stage, currentContacts: { senderName: session.draft.senderName, senderPhone: session.draft.senderPhone, receiverName: session.draft.receiverName, receiverPhone: session.draft.receiverPhone } };
+    const before = Date.now();
+    await assertCurrent();
+    const result = await call(EXPRESS_BASIC_GEMINI_3_SYSTEM, input, EXPRESS_BASIC_GEMINI_3_SCHEMA, ThinkingLevel.MINIMAL);
+    await assertCurrent();
+    addUsage(totals, result.detail);
+    try { analysis = validateContactAnalysis(result.value); }
+    catch (error) { throw new ChainError('GEMINI_INVALID_RESPONSE', errorDetail(error)); }
+    steps.push({ node: 'gemini_3_contact_extraction', status: 'ok', reason: 'GEMINI_3_COMPLETED', elapsedMs: Date.now() - before, detail: traceDetail({ component: 'GEMINI_3', input, systemPrompt: EXPRESS_BASIC_GEMINI_3_SYSTEM, jsonSchema: EXPRESS_BASIC_GEMINI_3_SCHEMA, rawOutput: result.detail?.rawOutput ?? JSON.stringify(result.value), parsedOutput: analysis, tokenUsage: result.detail?.metadata || null }, extractedContactValues(analysis)) as Record<string, unknown> });
+    steps.push({ node: 'price_acceptance', status: 'info', reason: analysis.priceAcceptance, detail: { quoteVersion: quote.quoteVersion, draftVersion: session.draftVersion, stage: flow.stage } });
+  }
+
+  if (analysis.shippingUpdateRequested) {
+    quote.expiresAt = Date.now();
+    flow.stage = 'COLLECTING_SHIPPING';
+    flow.confirmationVersion = null;
+    flow.confirmedShippingVersion = null;
+    flow.acceptedQuoteVersion = null;
+    // Keep the existing summary marker so an edit request alone does not restart quote workflow.
+    flow.summaryDeliveredVersion = session.draftVersion;
+    steps.push({ node: 'route_transition', status: 'ok', reason: 'SHIPPING_UPDATE_REQUESTED', detail: { from: 'B', to: 'A', invalidatedQuoteVersion: quote.quoteVersion, draftVersion: session.draftVersion } });
+    const result = await processExpressBasicCollection(session, message, call, options);
+    result.aiTrace?.steps.unshift(...steps);
+    return result;
+  }
+
+  if (analysis.priceAcceptance === 'ACCEPTED' && flow.stage === 'WAITING_PRICE_ACCEPTANCE') {
+    flow.acceptedQuoteVersion = quote.quoteVersion;
+    flow.stage = 'COLLECTING_CONTACTS';
+    steps.push({ node: 'price_acceptance', status: 'ok', reason: 'CURRENT_QUOTE_ACCEPTED', detail: { quoteVersion: quote.quoteVersion, draftVersion: session.draftVersion } });
+  } else if (analysis.priceAcceptance === 'REJECTED') {
+    flow.acceptedQuoteVersion = null;
+    flow.stage = 'WAITING_PRICE_ACCEPTANCE';
+    steps.push({ node: 'price_acceptance', status: 'info', reason: 'CURRENT_QUOTE_REJECTED', detail: { quoteVersion: quote.quoteVersion } });
+  }
+
+  const allowContacts = canCollectContacts(session);
+  const contactUpdate = allowContacts ? applyContacts(session.draft, contactFieldsOnly(analysis)) : { accepted: {}, rejected: [] as Array<{ field: string; value: string; code: string; reason: string }> };
+  const missing = allowContacts ? currentMissingContactFields(session.draft) : [];
+  steps.push({ node: 'contact_validation', status: contactUpdate.rejected.length ? 'info' : allowContacts ? 'ok' : 'skip', reason: allowContacts ? 'CONTACT_FIELDS_VALIDATED' : 'PRICE_NOT_ACCEPTED', detail: traceDetail({ allowContactCollection: allowContacts, quoteVersion: quote.quoteVersion, accepted: contactUpdate.accepted, rejected: contactUpdate.rejected, missing }, Object.values(contactUpdate.accepted)) as Record<string, unknown> });
+
+  const paymentGuideStatus = session.paymentGuideDelivery?.status;
+  const paymentGuideEligible = allowContacts
+    && missing.length === 0
+    && (!paymentGuideStatus || paymentGuideStatus === 'FAILED');
+  const acceptedPriceVnd = quote.services[0]?.customerQuoteVnd;
+  const configuredBank = paymentGuideEligible ? getConfiguredPaymentBank() : null;
+  if (paymentGuideEligible && typeof acceptedPriceVnd === 'number' && Number.isFinite(acceptedPriceVnd) && acceptedPriceVnd > 0 && configuredBank) {
+    const reply = formatContactAndPaymentConfirmation(session.draft, acceptedPriceVnd, configuredBank);
+    session.history.push({ role: 'user', content: message }, { role: 'model', content: reply });
+    if (session.history.length > 40) session.history.splice(0, session.history.length - 40);
+    session.updatedAt = Date.now();
+    steps.push({ node: 'rule_base_reply', status: 'ok', reason: 'CONTACT_AND_PAYMENT_GUIDE_RULE_BASE', detail: { quoteVersion: quote.quoteVersion, draftVersion: session.draftVersion, gemini4Skipped: true } });
+    steps.push({ node: 'express_route', status: 'ok', reason: 'ROUTE_B_COMPLETED', detail: { route: 'B', stage: flow.stage } });
+    const validation = getCurrentValidation(session);
+    const trace = makeTrace(startedAt, reply, steps, 'rule', 'RULE_BASE', 'CONTACT_AND_PAYMENT_GUIDE_RULE_BASE', metrics(totals));
+    const finalStep = trace.steps.at(-1);
+    if (finalStep?.detail) {
+      finalStep.detail = traceDetail(finalStep.detail, Object.values(contactUpdate.accepted).concat([
+        session.draft.senderName || '',
+        session.draft.senderPhone || '',
+        session.draft.receiverName || '',
+        session.draft.receiverPhone || '',
+      ])) as Record<string, unknown>;
+    }
+    return {
+      architecture: 'EXPRESS_BASIC',
+      intent: null,
+      reply,
+      formPath: null,
+      formSent: session.formSent,
+      closed: session.status === 'CLOSED',
+      draft: session.draft,
+      draftVersion: session.draftVersion,
+      route: 'B',
+      stage: flow.stage,
+      deliveryTransition: { type: 'PAYMENT_GUIDE', draftVersion: session.draftVersion, quoteVersion: quote.quoteVersion },
+      quoteVersion: quote.quoteVersion,
+      quote: toPublicQuote(quote),
+      validation,
+      spamAssessment: analysis.spamAssessment,
+      aiTrace: trace,
+    };
+  }
+  const input = { message, history: recentHistory(session.history, message).slice(-7), businessKnowledge: getExpressBasicBusinessKnowledge(), currentDraft: session.draft, acceptedContacts: contactUpdate.accepted, rejectedContacts: contactUpdate.rejected, missingContactFields: missing, currentQuote: quote, quoteHistory: session.quoteHistory.slice(-5), allowContactCollection: allowContacts };
+  const before = Date.now();
+  await assertCurrent();
+  const result = await call(EXPRESS_BASIC_GEMINI_4_SYSTEM, input, EXPRESS_BASIC_GEMINI_4_SCHEMA, ThinkingLevel.MINIMAL);
+  await assertCurrent();
+  addUsage(totals, result.detail);
+  let parsed: { reply: string };
+  try { parsed = validateFinalResponse(result.value); }
+  catch (error) { throw new ChainError('GEMINI_INVALID_RESPONSE', errorDetail(error)); }
+  steps.push({ node: 'gemini_4_contact_reply', status: 'ok', reason: 'GEMINI_4_COMPLETED', elapsedMs: Date.now() - before, detail: traceDetail({ component: 'GEMINI_4', input, systemPrompt: EXPRESS_BASIC_GEMINI_4_SYSTEM, jsonSchema: EXPRESS_BASIC_GEMINI_4_SCHEMA, rawOutput: result.detail?.rawOutput ?? JSON.stringify(result.value), parsedOutput: parsed, tokenUsage: result.detail?.metadata || null }, Object.values(contactUpdate.accepted)) as Record<string, unknown> });
+  if (analysis.stopRequested) { session.status = 'CLOSED'; invalidateFormToken(session, { register: !options.deferTokenRegistry }); steps.push({ node: 'express_session_closed', status: 'info', reason: 'CUSTOMER_REQUESTED_STOP' }); }
+  session.history.push({ role: 'user', content: message }, { role: 'model', content: parsed.reply });
+  if (session.history.length > 40) session.history.splice(0, session.history.length - 40);
+  session.updatedAt = Date.now();
+  steps.push({ node: 'express_route', status: 'ok', reason: 'ROUTE_B_COMPLETED', detail: { route: 'B', stage: flow.stage } });
+  const validation = getCurrentValidation(session);
+  return { architecture: 'EXPRESS_BASIC', intent: null, reply: parsed.reply || EXPRESS_REPLIES.fallback, formPath: null, formSent: session.formSent, closed: session.status === 'CLOSED', draft: session.draft, draftVersion: session.draftVersion, route: 'B', stage: flow.stage, quoteVersion: quote.quoteVersion, quote: toPublicQuote(quote), validation, spamAssessment: analysis.spamAssessment, aiTrace: makeTrace(startedAt, parsed.reply, steps, 'gemini', 'GEMINI', 'ROUTE_B_CONTACT_AND_ACCEPTANCE', metrics(totals)) };
+}
+
 export async function processExpressBasic(session: ExpressBasicSession, message: string, call: ModelCall = callGemini, options: ExpressBasicProcessOptions = {}): Promise<ExpressBasicResponse> {
+  if (getCurrentRoute(session) === 'B') {
+    try {
+      const routeB = await processExpressBasicRouteB(session, message, call, options);
+      if (routeB) return routeB;
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('EXPRESS_BASIC_SUPERSEDED')) {
+        const steps: AITraceStep[] = [{ node: 'express_basic_generation', status: 'skip', reason: 'HUMAN_HANDOVER_SUPERSEDED' }];
+        return { architecture: 'EXPRESS_BASIC', intent: null, reply: '', formPath: null, formSent: session.formSent, closed: session.status === 'CLOSED', suppressed: true, draft: session.draft, draftVersion: session.draftVersion, route: getCurrentRoute(session), stage: ensureFlow(session).stage, aiTrace: makeTrace(Date.now(), '', steps, 'rule', 'RULE_BASE', 'HUMAN_HANDOVER_SUPERSEDED') };
+      }
+      const code = error instanceof ChainError ? error.code : 'GEMINI_ERROR';
+      const trace: AITraceStep[] = [{ node: 'route_b_generation', status: 'error', reason: code, detail: safeDetail({ error: error instanceof Error ? error.message : String(error) }) }];
+      return { architecture: 'EXPRESS_BASIC', intent: null, reply: '', formPath: null, formSent: session.formSent, closed: session.status === 'CLOSED', geminiFailureCode: code, draft: session.draft, draftVersion: session.draftVersion, route: getCurrentRoute(session), stage: ensureFlow(session).stage, aiTrace: makeTrace(Date.now(), '', trace, 'error', 'RULE_BASE', code) };
+    }
+  }
   return processExpressBasicCollection(session, message, call, options);
 }
 
