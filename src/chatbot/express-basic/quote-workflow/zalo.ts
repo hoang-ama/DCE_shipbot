@@ -4,7 +4,9 @@ import { ROOT_DIR } from '../../../config/paths';
 import { liveZalo } from '../../../config/env';
 import { listOpsAccounts } from '../../../modules/supplier/ops-registration';
 import { listSupplierAccounts } from '../../../modules/supplier/supplier-registration';
-import { sendChatbotReply, sendOpsShippingNotice } from '../../../modules/zalo/messaging/notifications/chatbot';
+import { sendChatbotReply, sendOpsShippingNotice, sendTestScopedReply } from '../../../modules/zalo/messaging/notifications/chatbot';
+import { getTestSessionById, isCurrentTestSession, recordTestTrace } from '../../conversation/test-session';
+import { withTestLabel } from './supplier-reply';
 import { inMemoryCustomers } from '../../../modules/customer/state';
 import { recordCrmInteraction } from '../../../modules/customer/service';
 import { zaloUserSessions } from '../../conversation/state';
@@ -58,6 +60,12 @@ function isProductionOwner(owner: ExpressSessionOwner): owner is Extract<Express
   return owner.channel === 'ZALO' && (owner.mode || 'NORMAL') === 'NORMAL';
 }
 
+function isTestSandboxOwnerCurrent(owner: ExpressSessionOwner): owner is Extract<ExpressSessionOwner, { channel: 'ZALO' }> {
+  if (owner.channel !== 'ZALO' || owner.mode !== 'TEST') return false;
+  const test = getTestSessionById(owner.conversationSessionId);
+  return Boolean(test && test.oaId === owner.oaId && test.recipientUserId === owner.recipientUserId && !test.isPaused && isCurrentTestSession(test));
+}
+
 function isWebExperimentOwnerCurrent(session: ExpressBasicSession, owner: ExpressSessionOwner): boolean {
   return owner.channel === 'WEB_TEST' && session.owner.channel === 'WEB_TEST'
     && session.owner.experimentId === owner.experimentId && !session.isPaused
@@ -66,6 +74,7 @@ function isWebExperimentOwnerCurrent(session: ExpressBasicSession, owner: Expres
 
 function isSupportedWorkflowOwnerCurrent(session: ExpressBasicSession, owner: ExpressSessionOwner): boolean {
   if (isProductionOwner(owner)) return isConversationCurrent(session, owner);
+  if (isTestSandboxOwnerCurrent(owner)) return isCurrentSession(session);
   return isWebExperimentOwnerCurrent(session, owner);
 }
 
@@ -128,13 +137,17 @@ export function createZaloQuoteWorkflowService(overrides: ZaloQuoteWorkflowOverr
         const snapshot = state.sessionSnapshot;
         if (!snapshot) return undefined;
         if (state.owner.channel === 'WEB_TEST') return restoreWebTestSessionSnapshot(snapshot);
+        if (state.owner.channel === 'ZALO' && state.owner.mode === 'TEST') {
+          if (!isTestSandboxOwnerCurrent(state.owner)) return undefined;
+          return restoreZaloSessionSnapshot(snapshot);
+        }
         if (!isConversationOwnerCurrent(state.owner)) return undefined;
         return restoreZaloSessionSnapshot(snapshot);
       }),
       isCurrent: (session, owner) => (overrides.isCurrent
         ? owner.channel === 'WEB_TEST'
           ? session.owner.channel === 'WEB_TEST' && session.owner.experimentId === owner.experimentId && overrides.isCurrent(session, owner)
-          : isProductionOwner(owner) && overrides.isCurrent(session, owner)
+          : owner.channel === 'ZALO' && overrides.isCurrent(session, owner)
         : isSupportedWorkflowOwnerCurrent(session, owner)),
     },
     listOps: overrides.listOps || (async () => (await listOpsAccounts(databaseState)).map((account) => account.userId)),
@@ -145,14 +158,50 @@ export function createZaloQuoteWorkflowService(overrides: ZaloQuoteWorkflowOverr
         // The quote is made available through the experiment session polling API. Never route it to Zalo.
         return recipientId === state.owner.experimentId && delivery.isCurrent();
       }
-      if (!isProductionOwner(state.owner) && state.owner.channel !== 'WEB_TEST') return false;
+      const isZaloTest = state.owner.channel === 'ZALO' && state.owner.mode === 'TEST';
+      const outboundText = isZaloTest ? withTestLabel(delivery.text, true) : delivery.text;
+      if (!isProductionOwner(state.owner) && !isZaloTest && state.owner.channel !== 'WEB_TEST') return false;
+      if (isZaloTest && delivery.recipient === 'CUSTOMER') {
+        return withSessionLock(state.sessionId, async () => {
+          if (!delivery.isCurrent() || state.owner.channel !== 'ZALO') return false;
+          const owner = state.owner;
+          const test = getTestSessionById(owner.conversationSessionId);
+          if (!test || !isCurrentTestSession(test) || test.isPaused) return false;
+          const send = overrides.sendCustomer
+            ? (id: string, text: string) => overrides.sendCustomer!(id, text)
+            : (id: string, text: string) => sendTestScopedReply(id, text, 'AI_REPLY', {
+              testSessionId: owner.conversationSessionId,
+              oaId: owner.oaId,
+              stillValid: () => isTestSandboxOwnerCurrent(owner),
+            });
+          const sent = await send(recipientId, outboundText);
+          if (sent && isCurrentTestSession(test)) {
+            const session = getExpressSession(state.sessionId);
+            if (session) {
+              session.history.push({ role: 'model', content: outboundText });
+              if (session.history.length > 40) session.history.splice(0, session.history.length - 40);
+              session.updatedAt = Date.now();
+            }
+            test.messages.push({ role: 'model', content: outboundText, timestamp: Date.now() });
+            recordTestTrace(test, { source: 'CONTROL', botReply: outboundText, deliveryStatus: 'SENT', detail: { reason: 'SUPPLIER_OR_SYSTEM_QUOTE', quoteCode: state.quoteCode || null } });
+          }
+          return sent;
+        });
+      }
       if (!(overrides.liveEnabled || (() => liveZalo))()) {
         log(`[QUOTE_WORKFLOW_SEND_SKIPPED] session=${state.sessionId} recipient=${delivery.recipient} reason=LIVE_ZALO_DISABLED`);
         return false;
       }
       if (delivery.recipient === 'OPS' || delivery.recipient === 'SUPPLIER') {
         const send = overrides.sendOps || (async (id: string, text: string) => (await sendOpsShippingNotice(id, text)).success);
-        return send(recipientId, delivery.text);
+        const sent = await send(recipientId, outboundText);
+        if (isZaloTest && state.owner.channel === 'ZALO') {
+          const test = getTestSessionById(state.owner.conversationSessionId);
+          if (test && isCurrentTestSession(test)) {
+            recordTestTrace(test, { source: 'CONTROL', botReply: outboundText, deliveryStatus: sent ? 'SENT' : 'NOT_SENT', detail: { reason: `QUOTE_WORKFLOW_${delivery.recipient}_NOTICE`, quoteCode: state.quoteCode || null } });
+          }
+        }
+        return sent;
       }
 
       return withSessionLock(state.sessionId, async () => {

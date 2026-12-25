@@ -8,6 +8,7 @@ import { zaloUserSessions } from '../src/chatbot/conversation/state';
 import { inMemoryCustomers, inMemoryMessages } from '../src/modules/customer/state';
 import { clearExpressBasicSessionsForTests, getOrCreateZaloSession, getSession, isCurrentSession } from '../src/chatbot/express-basic/session';
 import { createZaloQuoteWorkflowService } from '../src/chatbot/express-basic/quote-workflow/zalo';
+import { destroyTestSession, startTestSession } from '../src/chatbot/conversation/test-session';
 import { createQuoteWorkflowService, QUOTE_WORKFLOW_WAIT_MS } from '../src/chatbot/express-basic/quote-workflow/service';
 import type { QuoteWorkflowDelivery, QuoteWorkflowState } from '../src/chatbot/express-basic/quote-workflow/types';
 import type { ExpressBasicSession, ExpressSessionOwner } from '../src/chatbot/express-basic/types';
@@ -85,10 +86,6 @@ test('production Zalo adapter routes Ops, Supplier, and quote to the right custo
   incomplete.draft.pickup = '';
   h.sessions.set(incomplete.sessionId, incomplete);
   assert.equal(await h.workflow.activate(incomplete), undefined);
-  const testMode = readySession('zalo-test-mode');
-  if (testMode.owner.channel === 'ZALO') testMode.owner.mode = 'TEST';
-  h.sessions.set(testMode.sessionId, testMode);
-  assert.equal(await h.workflow.activate(testMode), undefined);
   assert.equal(h.deliveries.length, 0);
 
   await h.workflow.activate(session);
@@ -378,5 +375,56 @@ test('a silent customer turn during an active quote workflow does not cancel or 
     inMemoryCustomers.delete(user);
     clearExpressBasicSessionsForTests();
     saveSessionsCache();
+  }
+});
+
+test('Zalo TEST mode activates workflow, handles supplier quote reply, and labels all messages with TEST warning', async () => {
+  const TEST_LABEL = '⚠️ ĐÂY CHỈ LÀ TEST – KHÔNG XỬ LÝ ĐƠN HÀNG';
+  const { session: sandbox } = startTestSession({
+    oaId: 'test-oa',
+    customerId: 'customer-zalo-test-full-flow',
+    recipientUserId: 'customer-zalo-test-full-flow',
+    aliases: ['customer-zalo-test-full-flow'],
+  });
+  try {
+    const h = makeAdapter();
+    const testSession = readySession('zalo-test-full-flow');
+    testSession.owner = {
+      channel: 'ZALO',
+      mode: 'TEST',
+      oaId: sandbox.oaId,
+      customerId: sandbox.customerId,
+      recipientUserId: sandbox.recipientUserId,
+      conversationSessionId: sandbox.id,
+    };
+    h.sessions.set(testSession.sessionId, testSession);
+
+    const started = await h.workflow.activate(testSession);
+    assert.ok(started?.quoteCode);
+    assert.ok(h.deliveries.filter((d) => d.recipient === 'OPS').every((d) => d.text.startsWith(TEST_LABEL)));
+
+    await h.advance(QUOTE_WORKFLOW_WAIT_MS);
+    const supplierReq = h.deliveries.find((d) => d.recipient === 'SUPPLIER');
+    assert.ok(supplierReq);
+    assert.ok(supplierReq.text.startsWith(TEST_LABEL));
+    assert.ok(supplierReq.text.includes(`Mã báo giá: ${started.quoteCode}`));
+
+    const reply = await h.workflow.handleSupplierQuoteReply({
+      supplierUserId: 'supplier-account-1',
+      messageText: `${started.quoteCode}: 450k`,
+      receivedAt: 1_800_000_000_000 + QUOTE_WORKFLOW_WAIT_MS + 30_000,
+    });
+    assert.equal(reply.handled, true);
+    assert.equal(reply.decision, 'ACCEPTED');
+    assert.equal(reply.priceVnd, 450_000);
+    assert.ok(reply.replyToSupplier?.startsWith(TEST_LABEL));
+    assert.ok(reply.customerMessage?.startsWith(TEST_LABEL));
+
+    const customerDelivery = h.deliveries.find((d) => d.recipient === 'CUSTOMER');
+    assert.ok(customerDelivery);
+    assert.ok(customerDelivery.text.startsWith(TEST_LABEL));
+    assert.ok(customerDelivery.text.includes('450.000'));
+  } finally {
+    destroyTestSession(sandbox.id);
   }
 });

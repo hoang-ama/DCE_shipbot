@@ -6,6 +6,21 @@ export type QuoteWorkflowStatus = QuoteWorkflowPhase | 'PAUSED' | 'CANCELLED' | 
 export type QuoteWorkflowChannel = 'PRODUCTION' | 'WEB_TEST';
 export type QuoteWorkflowRecipient = 'OPS' | 'SUPPLIER' | 'CUSTOMER';
 
+export interface QuoteCodeCounter {
+  dateKey: string;
+  lastSequence: number;
+}
+
+export interface QuoteCodeAssignment {
+  quoteCode: string;
+  dateKey: string;
+  sequence: number;
+  sessionId: string;
+  draftVersion: number;
+  batch: number;
+  createdAt: number;
+}
+
 export interface QuoteWorkflowState {
   sessionId: string;
   owner: ExpressSessionOwner;
@@ -14,6 +29,8 @@ export interface QuoteWorkflowState {
   resumeStatus?: QuoteWorkflowPhase;
   draft: ExpressBasicDraft;
   draftVersion: number;
+  quoteCode?: string;
+  quoteCodeHistory?: QuoteCodeAssignment[];
   /** Session snapshot needed to restore the existing ZALO session map after process restart. */
   sessionSnapshot?: Omit<ExpressBasicSession, 'formToken'>;
   deadlineAt: number | null;
@@ -23,6 +40,16 @@ export interface QuoteWorkflowState {
   batch: number;
   /** One attempt per recipient and workflow batch, persisted before the send. */
   attemptedRecipients: { OPS: string[]; SUPPLIER: string[] };
+  /** Timestamp when the first supplier quote request for the current batch was sent. */
+  supplierSentAt?: number | null;
+  supplierQuote?: {
+    quoteCode: string;
+    priceVnd: number;
+    supplierUserId: string;
+    receivedAt: number;
+    draftVersion: number;
+    batch: number;
+  };
   lastBatchResult?: { group: 'OPS' | 'SUPPLIER'; sentCount: number; failedCount: number };
   quoteAttempted: boolean;
   quoteRecord?: QuoteRecord;
@@ -54,4 +81,6 @@ export interface QuoteWorkflowSessionLookup {
 export interface QuoteWorkflowStore {
   load(): QuoteWorkflowState[];
   save(states: QuoteWorkflowState[]): void;
+  loadQuoteCodeCounter?(): QuoteCodeCounter | null;
+  saveQuoteCodeCounter?(counter: QuoteCodeCounter): void;
 }

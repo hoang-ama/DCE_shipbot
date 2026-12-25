@@ -1,9 +1,21 @@
+import { createHash } from 'node:crypto';
 import { maybeGenerateQuote } from '../pricing/service';
+import { pricingState } from '../../../modules/pricing/state';
 import { validateShippingCollectionDraft } from '../service';
 import { acknowledgeFlowDelivery, ensureFlow } from '../flow';
 import type { ExpressBasicSession, ExpressSessionOwner } from '../types';
 import type { QuoteRecord } from '../pricing/types';
+import { buildQuoteReply } from '../pricing/replies';
+import {
+  formatSupplierQuoteFeedback,
+  parseSupplierQuoteReply,
+  TEST_WARNING_LINE,
+  withTestLabel,
+  type SupplierQuoteDecision,
+} from './supplier-reply';
 import type {
+  QuoteCodeAssignment,
+  QuoteCodeCounter,
   QuoteWorkflowDelivery,
   QuoteWorkflowEvent,
   QuoteWorkflowPhase,
@@ -13,8 +25,36 @@ import type {
   QuoteWorkflowStore,
 } from './types';
 
+export interface SupplierQuoteReplyOutcome {
+  handled: boolean;
+  decision?: SupplierQuoteDecision;
+  quoteCode?: string;
+  priceVnd?: number;
+  sessionId?: string;
+  replyToSupplier?: string;
+  customerMessage?: string;
+  customerSent?: boolean;
+}
+
+export function isTestWorkflowState(state: Pick<QuoteWorkflowState, 'channel' | 'owner'>): boolean {
+  return state.channel === 'WEB_TEST' || (state.owner.channel === 'ZALO' && state.owner.mode === 'TEST');
+}
+
 export const QUOTE_WORKFLOW_WAIT_MS = 5 * 60 * 1000;
 const QUOTE_UNAVAILABLE_REPLY = 'Hiện chưa có báo giá phù hợp cho thông tin vận chuyển này. Nhân viên Đi Chung sẽ hỗ trợ anh/chị tiếp tục ạ.';
+const VIETNAM_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+export function getVietnamDateParts(timestamp: number): { dateKey: string; ddmm: string } {
+  const iso = new Date(timestamp + VIETNAM_OFFSET_MS).toISOString();
+  const year = iso.slice(0, 4);
+  const month = iso.slice(5, 7);
+  const day = iso.slice(8, 10);
+  return { dateKey: `${year}-${month}-${day}`, ddmm: `${day}${month}` };
+}
+
+export function formatQuoteCode(ddmm: string, sequence: number): string {
+  return `BG${ddmm}-${String(sequence).padStart(3, '0')}`;
+}
 
 export interface QuoteWorkflowDependencies {
   store: QuoteWorkflowStore;
@@ -65,7 +105,7 @@ function recipientIdFor(state: QuoteWorkflowState): string {
   return state.owner.channel === 'WEB_TEST' ? state.owner.experimentId : state.owner.recipientUserId;
 }
 
-function formatShippingNotice(state: QuoteWorkflowState): string {
+export function formatShippingNotice(state: QuoteWorkflowState, group: 'OPS' | 'SUPPLIER' = 'OPS'): string {
   const items = state.draft.items.map((item) => {
     const count = typeof item.quantity === 'number' && item.quantity > 1 ? `${item.quantity} × ` : '';
     const weight = typeof item.weight === 'number' && item.weightUnit ? ` — ${item.weight} ${item.weightUnit}` : '';
@@ -73,13 +113,39 @@ function formatShippingNotice(state: QuoteWorkflowState): string {
       ? ` (${item.dimensions.length} × ${item.dimensions.width} × ${item.dimensions.height} cm)` : '';
     return `• ${count}${item.name || 'Hàng hóa'}${weight}${dimensions}`;
   }).join('\n');
+  const isZaloTestMode = state.owner.channel === 'ZALO' && state.owner.mode === 'TEST';
+  const notes = state.draft.notes?.trim();
+
+  if (group === 'SUPPLIER') {
+    const quoteCode = state.quoteCode || '';
+    return [
+      ...(isZaloTestMode ? ['⚠️ ĐÂY CHỈ LÀ TEST – KHÔNG XỬ LÝ ĐƠN HÀNG', ''] : []),
+      'THÔNG TIN YÊU CẦU VẬN CHUYỂN',
+      ...(quoteCode ? [`Mã báo giá: ${quoteCode}`] : []),
+      '',
+      `- Địa chỉ lấy hàng: ${state.draft.pickup}`,
+      `- Địa chỉ giao hàng: ${state.draft.destination}`,
+      `- Hàng hóa: ${items}`,
+      `- Thời gian giao nhận: ${state.draft.deliveryTime}`,
+      ...(notes ? [`- Ghi chú: ${notes}`] : []),
+      ...(quoteCode ? [
+        '',
+        'Anh/chị vui lòng báo giá theo cú pháp:',
+        `${quoteCode}: [giá tiền]`,
+        `(Ví dụ: ${quoteCode}: 450k)`,
+      ] : []),
+    ].join('\n');
+  }
+
   return [
+    ...(isZaloTestMode ? ['⚠️ ĐÂY CHỈ LÀ TEST – KHÔNG XỬ LÝ ĐƠN HÀNG', ''] : []),
     'THÔNG TIN YÊU CẦU VẬN CHUYỂN',
     '',
     `- Địa chỉ lấy hàng: ${state.draft.pickup}`,
     `- Địa chỉ giao hàng: ${state.draft.destination}`,
     `- Hàng hóa: ${items}`,
     `- Thời gian giao nhận: ${state.draft.deliveryTime}`,
+    ...(notes ? [`- Ghi chú: ${notes}`] : []),
   ].join('\n');
 }
 
@@ -100,8 +166,36 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
   const states = new Map<string, QuoteWorkflowState>();
   const locks = new Map<string, Promise<void>>();
   let timer: ReturnType<typeof setInterval> | undefined;
+  let quoteCodeCounter: QuoteCodeCounter | null = dependencies.store.loadQuoteCodeCounter?.() ?? null;
 
   const persist = () => dependencies.store.save([...states.values()]);
+  const issueQuoteCode = (state: QuoteWorkflowState): string => {
+    const timestamp = now();
+    const { dateKey, ddmm } = getVietnamDateParts(timestamp);
+    const loadedCounter = dependencies.store.loadQuoteCodeCounter?.();
+    if (loadedCounter && (!quoteCodeCounter || loadedCounter.dateKey > quoteCodeCounter.dateKey
+      || (loadedCounter.dateKey === quoteCodeCounter.dateKey && loadedCounter.lastSequence > quoteCodeCounter.lastSequence))) {
+      quoteCodeCounter = loadedCounter;
+    }
+    const sequence = quoteCodeCounter?.dateKey === dateKey ? quoteCodeCounter.lastSequence + 1 : 1;
+    quoteCodeCounter = { dateKey, lastSequence: sequence };
+    dependencies.store.saveQuoteCodeCounter?.(quoteCodeCounter);
+    const quoteCode = formatQuoteCode(ddmm, sequence);
+    state.quoteCode = quoteCode;
+    state.quoteCodeHistory = [
+      ...(state.quoteCodeHistory || []),
+      {
+        quoteCode,
+        dateKey,
+        sequence,
+        sessionId: state.sessionId,
+        draftVersion: state.draftVersion,
+        batch: state.batch,
+        createdAt: timestamp,
+      },
+    ];
+    return quoteCode;
+  };
   const record = (state: QuoteWorkflowState, name: string, detail?: Record<string, unknown>) => {
     dependencies.recordEvent?.({ name, sessionId: state.sessionId, status: state.status, draftVersion: state.draftVersion, at: now(), ...(detail ? { detail } : {}) });
   };
@@ -182,16 +276,23 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
       }
       if (attempted.includes(target)) continue;
       attempted.push(target);
+      if (group === 'SUPPLIER' && !state.supplierSentAt) {
+        state.supplierSentAt = now();
+      }
       state.updatedAt = now();
       persist(); // Claim before the outbound side effect to prevent duplicate sends after restart.
+      const notice = formatShippingNotice(state, group);
       const delivery: QuoteWorkflowDelivery = {
         recipient: group,
         text: state.channel === 'WEB_TEST'
-          ? `[TEST - KHÔNG XỬ LÝ ĐƠN HÀNG] [${group}]\n${formatShippingNotice(state)}`
-          : formatShippingNotice(state),
+          ? `[TEST - KHÔNG XỬ LÝ ĐƠN HÀNG] [${group}]\n${notice}`
+          : notice,
         isCurrent: () => currentWorkflow(state),
       };
-      record(state, `${group}_NOTICE_ATTEMPTED`, { recipient: state.channel === 'WEB_TEST' ? 'WEB_TEST_OWNER' : 'ROLE_ACCOUNT' });
+      record(state, `${group}_NOTICE_ATTEMPTED`, {
+        recipient: state.channel === 'WEB_TEST' ? 'WEB_TEST_OWNER' : 'ROLE_ACCOUNT',
+        ...(group === 'SUPPLIER' && state.quoteCode ? { quoteCode: state.quoteCode } : {}),
+      });
       try {
         const sent = await dependencies.send(delivery, state, target);
         if (sent) {
@@ -232,9 +333,10 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
       attemptedRecipients: { OPS: [], SUPPLIER: [] },
       quoteAttempted: false,
     };
+    issueQuoteCode(state);
     states.set(state.sessionId, state);
     persist();
-    record(state, 'WORKFLOW_INITIALIZED', { phase: state.status, draftVersion: state.draftVersion, channel: state.channel });
+    record(state, 'WORKFLOW_INITIALIZED', { phase: state.status, draftVersion: state.draftVersion, channel: state.channel, quoteCode: state.quoteCode });
     await sendRoleNotice(state, 'OPS');
     return state;
   }
@@ -311,14 +413,17 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
       state.status = phase;
       state.resumeStatus = undefined;
       state.batch++;
+      if (versionChanged || !state.quoteCode) issueQuoteCode(state);
       state.quoteAttempted = false;
       state.quoteRecord = undefined;
       state.quoteReply = undefined;
       state.customerDeliveryStatus = undefined;
       state.attemptedRecipients[phase === 'WAITING_OPS' ? 'OPS' : 'SUPPLIER'] = [];
+      state.supplierSentAt = null;
+      state.supplierQuote = undefined;
       state.deadlineAt = null;
       persist();
-      record(state, becameValid ? 'WORKFLOW_RESUMED' : 'WORKFLOW_RESET', { phase, draftVersion: state.draftVersion });
+      record(state, becameValid ? 'WORKFLOW_RESUMED' : 'WORKFLOW_RESET', { phase, draftVersion: state.draftVersion, quoteCode: state.quoteCode });
       await sendRoleNotice(state, phase === 'WAITING_OPS' ? 'OPS' : 'SUPPLIER');
       return state;
     });
@@ -357,7 +462,10 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
       return;
     }
     state.quoteRecord = quote.quote ? structuredClone(quote.quote) : undefined;
-    state.quoteReply = quote.reply.trim() || QUOTE_UNAVAILABLE_REPLY;
+    state.quoteReply = withTestLabel(
+      quote.reply.trim() || QUOTE_UNAVAILABLE_REPLY,
+      state.owner.channel === 'ZALO' && state.owner.mode === 'TEST',
+    );
     state.sessionSnapshot = snapshotSession(session);
     state.updatedAt = now();
     persist();
@@ -431,19 +539,260 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
     }
   }
 
+  function findAssignmentByQuoteCode(quoteCode: string): { state: QuoteWorkflowState; assignment: QuoteCodeAssignment } | null {
+    let bestHistorical: { state: QuoteWorkflowState; assignment: QuoteCodeAssignment } | null = null;
+    for (const state of states.values()) {
+      for (const assignment of state.quoteCodeHistory || []) {
+        if (assignment.quoteCode !== quoteCode) continue;
+        if (state.quoteCode === quoteCode && assignment.batch === state.batch) {
+          return { state, assignment };
+        }
+        if (!bestHistorical || assignment.createdAt > bestHistorical.assignment.createdAt) {
+          bestHistorical = { state, assignment };
+        }
+      }
+      if (state.quoteCode === quoteCode) {
+        return {
+          state,
+          assignment: {
+            quoteCode,
+            dateKey: getVietnamDateParts(state.createdAt).dateKey,
+            sequence: 0,
+            sessionId: state.sessionId,
+            draftVersion: state.draftVersion,
+            batch: state.batch,
+            createdAt: state.createdAt,
+          },
+        };
+      }
+    }
+    return bestHistorical;
+  }
+
+  async function sendSupplierFeedback(state: QuoteWorkflowState | null, supplierUserId: string, text: string): Promise<void> {
+    if (!supplierUserId.trim()) return;
+    const dummyState: QuoteWorkflowState = state || {
+      sessionId: '',
+      owner: { channel: 'ZALO', mode: 'NORMAL', oaId: '', customerId: '', recipientUserId: '', conversationSessionId: '' },
+      channel: 'PRODUCTION',
+      status: 'CANCELLED',
+      draft: { pickup: '', destination: '', items: [], deliveryTime: '', notes: '', senderName: null, senderPhone: null, receiverName: null, receiverPhone: null },
+      draftVersion: 0,
+      deadlineAt: null,
+      createdAt: now(),
+      updatedAt: now(),
+      generation: 0,
+      batch: 0,
+      attemptedRecipients: { OPS: [], SUPPLIER: [] },
+      quoteAttempted: false,
+    };
+    const delivery: QuoteWorkflowDelivery = {
+      recipient: 'SUPPLIER',
+      text,
+      isCurrent: () => true,
+    };
+    try {
+      await dependencies.send(delivery, dummyState, supplierUserId);
+    } catch {
+      // Supplier feedback send failures must not break state transitions.
+    }
+  }
+
+  async function handleSupplierQuoteReply(input: {
+    supplierUserId: string;
+    messageText: string;
+    receivedAt?: number;
+  }): Promise<SupplierQuoteReplyOutcome> {
+    const parsed = parseSupplierQuoteReply(input.messageText);
+    if (!parsed) return { handled: false };
+
+    const receivedAt = input.receivedAt ?? now();
+    const supplierUserId = String(input.supplierUserId || '').trim();
+    const found = findAssignmentByQuoteCode(parsed.quoteCode);
+    if (!found) {
+      const replyToSupplier = formatSupplierQuoteFeedback('CODE_NOT_FOUND', { quoteCode: parsed.quoteCode });
+      await sendSupplierFeedback(null, supplierUserId, replyToSupplier);
+      return { handled: true, decision: 'CODE_NOT_FOUND', quoteCode: parsed.quoteCode, replyToSupplier };
+    }
+
+    return withLock(found.state.sessionId, async () => {
+      const state = states.get(found.state.sessionId);
+      if (!state) {
+        const replyToSupplier = formatSupplierQuoteFeedback('CODE_NOT_FOUND', { quoteCode: parsed.quoteCode });
+        await sendSupplierFeedback(null, supplierUserId, replyToSupplier);
+        return { handled: true, decision: 'CODE_NOT_FOUND', quoteCode: parsed.quoteCode, replyToSupplier };
+      }
+      const isTest = isTestWorkflowState(state);
+      const latestSession = dependencies.sessions.get(state.sessionId);
+      const currentDraftVersion = latestSession?.draftVersion ?? state.draftVersion;
+
+      // Step 2: UNAUTHORIZED_SUPPLIER
+      if (!supplierUserId || !state.attemptedRecipients.SUPPLIER.includes(supplierUserId)) {
+        const replyToSupplier = formatSupplierQuoteFeedback('UNAUTHORIZED_SUPPLIER', {
+          quoteCode: parsed.quoteCode,
+          isTest,
+        });
+        record(state, 'SUPPLIER_QUOTE_REJECTED', { decision: 'UNAUTHORIZED_SUPPLIER', quoteCode: parsed.quoteCode });
+        await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+        return { handled: true, decision: 'UNAUTHORIZED_SUPPLIER', quoteCode: parsed.quoteCode, sessionId: state.sessionId, replyToSupplier };
+      }
+
+      // Step 3: STALE_DRAFT
+      if (found.assignment.draftVersion !== currentDraftVersion || (state.quoteCode && state.quoteCode !== parsed.quoteCode)) {
+        const replyToSupplier = formatSupplierQuoteFeedback('STALE_DRAFT', {
+          quoteCode: parsed.quoteCode,
+          latestQuoteCode: state.quoteCode || parsed.quoteCode,
+          isTest,
+        });
+        record(state, 'SUPPLIER_QUOTE_REJECTED', { decision: 'STALE_DRAFT', quoteCode: parsed.quoteCode, latestQuoteCode: state.quoteCode });
+        await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+        return { handled: true, decision: 'STALE_DRAFT', quoteCode: parsed.quoteCode, sessionId: state.sessionId, replyToSupplier };
+      }
+
+      // Step 4: ALREADY_QUOTED
+      if (state.status === 'CANCELLED' || state.status === 'SYSTEM_QUOTED' || Boolean(state.supplierQuote) || state.quoteAttempted) {
+        const replyToSupplier = formatSupplierQuoteFeedback('ALREADY_QUOTED', {
+          quoteCode: parsed.quoteCode,
+          isTest,
+        });
+        record(state, 'SUPPLIER_QUOTE_REJECTED', { decision: 'ALREADY_QUOTED', quoteCode: parsed.quoteCode });
+        await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+        return { handled: true, decision: 'ALREADY_QUOTED', quoteCode: parsed.quoteCode, sessionId: state.sessionId, replyToSupplier };
+      }
+
+      // Step 5: EXPIRED_WINDOW
+      const sentAt = state.supplierSentAt ?? state.createdAt;
+      if (receivedAt - sentAt > waitMs) {
+        const replyToSupplier = formatSupplierQuoteFeedback('EXPIRED_WINDOW', {
+          quoteCode: parsed.quoteCode,
+          isTest,
+        });
+        record(state, 'SUPPLIER_QUOTE_REJECTED', { decision: 'EXPIRED_WINDOW', quoteCode: parsed.quoteCode, elapsedMs: receivedAt - sentAt });
+        await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+        return { handled: true, decision: 'EXPIRED_WINDOW', quoteCode: parsed.quoteCode, sessionId: state.sessionId, replyToSupplier };
+      }
+
+      // Step 6: ACCEPTED
+      const nextQuoteVersion = ((latestSession?.quoteHistory.at(-1)?.quoteVersion) ?? state.quoteRecord?.quoteVersion ?? 0) + 1;
+      const { senderName: _sn, senderPhone: _sp, receiverName: _rn, receiverPhone: _rp, ...shippingSnapshot } = structuredClone(state.draft);
+      const quoteRecord: QuoteRecord = {
+        quoteVersion: nextQuoteVersion,
+        draftVersion: state.draftVersion,
+        status: 'SUCCESS',
+        source: 'CHAT',
+        draftSnapshot: shippingSnapshot,
+        services: [{
+          routeCode: 'SUPPLIER',
+          serviceCode: 'SUPPLIER_QUOTE',
+          serviceName: 'Đi Chung Express',
+          customerQuoteVnd: parsed.priceVnd,
+          estimatedTransitTime: '',
+          chargeableWeightKg: 0,
+        }],
+        surcharges: [],
+        changedFields: [],
+        reply: '',
+        createdAt: receivedAt,
+        expiresAt: null,
+        pricingContextHash: createHash('sha256').update(JSON.stringify(pricingState.activeStandardRoutes)).digest('hex'),
+      };
+      const baseCustomerReply = buildQuoteReply(quoteRecord).reply;
+      const customerMessage = withTestLabel(baseCustomerReply, isTest);
+      quoteRecord.reply = customerMessage;
+
+      state.quoteAttempted = true;
+      state.status = 'SYSTEM_QUOTED';
+      state.deadlineAt = null;
+      state.quoteRecord = quoteRecord;
+      state.quoteReply = customerMessage;
+      state.supplierQuote = {
+        quoteCode: parsed.quoteCode,
+        priceVnd: parsed.priceVnd,
+        supplierUserId,
+        receivedAt,
+        draftVersion: state.draftVersion,
+        batch: state.batch,
+      };
+      state.customerDeliveryStatus = 'SENDING';
+      if (latestSession) {
+        latestSession.quoteHistory.push(structuredClone(quoteRecord));
+        state.sessionSnapshot = snapshotSession(latestSession);
+      }
+      state.updatedAt = now();
+      persist();
+
+      const customerDelivery: QuoteWorkflowDelivery = {
+        recipient: 'CUSTOMER',
+        text: customerMessage,
+        isCurrent: () => states.get(state.sessionId) === state && state.status === 'SYSTEM_QUOTED',
+      };
+      let customerSent = false;
+      try {
+        customerSent = await dependencies.send(customerDelivery, state, recipientIdFor(state));
+      } catch {
+        customerSent = false;
+      }
+      state.customerDeliveryStatus = customerSent ? 'SENT' : 'FAILED';
+      if (customerSent && latestSession && ownerMatches(latestSession.owner, state.owner) && latestSession.draftVersion === state.draftVersion) {
+        const flow = ensureFlow(latestSession);
+        flow.confirmedShippingVersion = state.draftVersion;
+        latestSession.quoteDelivery[String(quoteRecord.quoteVersion)] = 'SENT';
+        acknowledgeFlowDelivery(latestSession, { type: 'QUOTE', draftVersion: state.draftVersion, quoteVersion: quoteRecord.quoteVersion });
+        record(state, 'ROUTE_A_TO_B', { quoteVersion: quoteRecord.quoteVersion, draftVersion: state.draftVersion, quoteCode: parsed.quoteCode });
+      }
+      if (latestSession && ownerMatches(latestSession.owner, state.owner)) {
+        state.sessionSnapshot = snapshotSession(latestSession);
+      }
+      state.updatedAt = now();
+      persist();
+      record(state, 'SUPPLIER_QUOTE_ACCEPTED', {
+        quoteCode: parsed.quoteCode,
+        priceVnd: parsed.priceVnd,
+        customerSent,
+        isTest,
+      });
+
+      const replyToSupplier = formatSupplierQuoteFeedback('ACCEPTED', {
+        quoteCode: parsed.quoteCode,
+        priceVnd: parsed.priceVnd,
+        isTest,
+      });
+      await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+      return {
+        handled: true,
+        decision: 'ACCEPTED',
+        quoteCode: parsed.quoteCode,
+        priceVnd: parsed.priceVnd,
+        sessionId: state.sessionId,
+        replyToSupplier,
+        customerMessage,
+        customerSent,
+      };
+    });
+  }
+
   return {
     activate,
     updateDraft,
     cancel,
+    handleSupplierQuoteReply,
     async cancelOwner(owner: ExpressSessionOwner, reason = 'OWNER_INVALIDATED') {
       const ids = [...states.values()].filter((state) => ownerMatches(state.owner, owner)).map((state) => state.sessionId);
       await Promise.all(ids.map((sessionId) => cancel(sessionId, reason)));
     },
     async restore(): Promise<void> {
       states.clear();
+      const loadedCounter = dependencies.store.loadQuoteCodeCounter?.();
+      quoteCodeCounter = loadedCounter ? structuredClone(loadedCounter) : null;
       for (const state of dependencies.store.load()) {
         if (!state?.sessionId || !((state.channel === 'PRODUCTION' && state.owner?.channel === 'ZALO') || (state.channel === 'WEB_TEST' && state.owner?.channel === 'WEB_TEST'))) continue;
         states.set(state.sessionId, state);
+        for (const assignment of state.quoteCodeHistory || []) {
+          if (!quoteCodeCounter || assignment.dateKey > quoteCodeCounter.dateKey
+            || (assignment.dateKey === quoteCodeCounter.dateKey && assignment.sequence > quoteCodeCounter.lastSequence)) {
+            quoteCodeCounter = { dateKey: assignment.dateKey, lastSequence: assignment.sequence };
+          }
+        }
       }
       for (const state of [...states.values()]) {
         if (state.status === 'CANCELLED') continue;

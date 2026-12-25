@@ -10,6 +10,8 @@ import { acknowledgeFlowDelivery } from '../express-basic/flow';
 import { invalidateConversationGeneration, getConversationGeneration } from './locks';
 import { addAuthenticatedAliases, destroyTestSession, findTestSession, isCurrentTestSession, isPublicTestEnabled, recordTestTrace, startTestSession, type TestSandboxSession } from './test-session';
 import { ZALO_IMAGE_UNSUPPORTED_REPLY } from '../../modules/zalo/media-rules';
+import { zaloQuoteWorkflow } from '../express-basic/quote-workflow/zalo';
+import type { QuoteWorkflowService } from '../express-basic/quote-workflow/service';
 
 export interface InboundTestMessage {
   oaId: string;
@@ -48,14 +50,16 @@ function sendContext(test: TestSandboxSession, stillValid?: () => boolean) {
 
 export async function routeTestMessage(
   input: InboundTestMessage,
-  dependencies: { processExpressBasic?: typeof processExpressBasic; sendTestScopedReply?: typeof sendTestScopedReply } = {},
+  dependencies: { processExpressBasic?: typeof processExpressBasic; sendTestScopedReply?: typeof sendTestScopedReply; quoteWorkflow?: QuoteWorkflowService } = {},
 ): Promise<boolean> {
+  const quoteWorkflow = dependencies.quoteWorkflow || zaloQuoteWorkflow;
   const receivedAt = input.receivedAt ?? Date.now();
   const command = input.text.trim().toLowerCase();
   const current = findTestSession(input.oaId, input.aliases);
 
   if (command === '#endtest') {
     if (current) {
+      await quoteWorkflow.cancelOwner(buildOwner(current), 'TEST_SESSION_ENDED');
       invalidateConversationGeneration(safetyAliases(current));
       destroyTestSession(current.id);
     }
@@ -170,6 +174,8 @@ export async function routeTestMessage(
       const canContinue = async () => isCurrentTestSession(test) && isCurrentSession(expressSession) &&
         getConversationGeneration(safetyAliases(test)) === generation && !await humanPauseActive(test);
 
+      let committedWorkflowSession: import('../express-basic/types').ExpressBasicSession | undefined;
+      const workflowSessionsToCancel: Array<{ sessionId: string; reason: string }> = [];
       await withSessionLock(expressSession.sessionId, async () => {
         if (!await canContinue()) {
           deliveryStatus = 'SUPPRESSED';
@@ -201,8 +207,11 @@ export async function routeTestMessage(
           working.history = result.newOrder ? [] : working.history.slice(0, expressSession.history.length);
           working.history.push({ role: 'user', content: input.text });
           working.updatedAt = Date.now();
-          if (result.newOrder && expressSession.status === 'CLOSED') expressSession = replaceClosedSessionWithNewOrder(expressSession, working);
-          else commitSessionChanges(expressSession, working);
+          if (result.newOrder && expressSession.status === 'CLOSED') {
+            workflowSessionsToCancel.push({ sessionId: expressSession.sessionId, reason: 'NEW_ORDER' });
+            expressSession = replaceClosedSessionWithNewOrder(expressSession, working);
+          } else commitSessionChanges(expressSession, working);
+          workflowSessionsToCancel.push({ sessionId: expressSession.sessionId, reason: 'GEMINI_FAILURE' });
           const fallbackReply = buildGeminiFailureReply(expressSession);
 
           const delivery = await pauseForGeminiFailure(test, () => {
@@ -243,10 +252,12 @@ export async function routeTestMessage(
         working.history.push({ role: 'user', content: input.text });
         working.updatedAt = Date.now();
         if (result.newOrder && expressSession.status === 'CLOSED') {
+          workflowSessionsToCancel.push({ sessionId: expressSession.sessionId, reason: 'NEW_ORDER' });
           expressSession = replaceClosedSessionWithNewOrder(expressSession, working);
         } else {
           commitSessionChanges(expressSession, working);
         }
+        committedWorkflowSession = expressSession;
         if (!isCurrentTestSession(test) || !isCurrentSession(expressSession)) {
           deliveryStatus = 'SUPPRESSED';
           detail = { reason: 'SESSION_EXPIRED_BEFORE_SEND' };
@@ -284,6 +295,14 @@ export async function routeTestMessage(
         test.messages.push({ role: 'model', content: result.reply, timestamp: Date.now(), aiTrace: result.aiTrace });
         if (input.messageId) storeIdempotentResult(expressSession.sessionId, input.messageId, { ...result, formSent: expressSession.formSent });
       });
+      for (const pending of workflowSessionsToCancel) await quoteWorkflow.cancel(pending.sessionId, pending.reason);
+      if (committedWorkflowSession) {
+        if (test.isPaused || committedWorkflowSession.status !== 'ACTIVE') {
+          await quoteWorkflow.cancel(committedWorkflowSession.sessionId, test.pauseReason || 'TEST_SESSION_PAUSED_OR_CLOSED');
+        } else {
+          await quoteWorkflow.updateDraft(committedWorkflowSession);
+        }
+      }
     } catch (error) {
       deliveryStatus = 'NOT_SENT';
       detail = { reason: 'GEMINI_OR_PIPELINE_ERROR', error: error instanceof Error ? error.message : String(error) };

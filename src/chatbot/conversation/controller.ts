@@ -262,6 +262,16 @@ export async function handleZaloConversationEvent(
 
       if (await handleSupplierCommand(userId, trimmed)) return;
 
+      // 1b. RULE-BASE SUPPLIER QUOTE REPLY (BGDDMM-NNN: price) — no AI/LLM
+      const supplierQuoteResult = await quoteWorkflow.handleSupplierQuoteReply({
+        supplierUserId: userId,
+        messageText: trimmed,
+        receivedAt: inboundReceivedAt,
+      });
+      if (supplierQuoteResult.handled) {
+        return;
+      }
+
       // 2. ĐỐI TÁC ĐIỀU PHỐI (DCE OPS CẤP 1 HOẶC CSĐT CẤP 2) PHẢN HỒI BÁO GIÁ / HỎI LẠI / TỪ CHỐI / SĐT TÀI XẾ
       const partnerResult = await handlePartnerZaloMessage({
         userIds: allLinkedIds,

@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createEmptyDraft } from '../src/chatbot/express-basic/draft';
-import { createQuoteWorkflowService, QUOTE_WORKFLOW_WAIT_MS } from '../src/chatbot/express-basic/quote-workflow/service';
+import { createQuoteWorkflowService, formatQuoteCode, formatShippingNotice, getVietnamDateParts, QUOTE_WORKFLOW_WAIT_MS } from '../src/chatbot/express-basic/quote-workflow/service';
+import { parseSupplierQuoteReply, TEST_WARNING_LINE } from '../src/chatbot/express-basic/quote-workflow/supplier-reply';
 import { createQuoteWorkflowFileStore } from '../src/chatbot/express-basic/quote-workflow/storage';
 import { maybeGenerateQuote } from '../src/chatbot/express-basic/pricing/service';
 import { getCurrentRoute } from '../src/chatbot/express-basic/flow';
@@ -250,4 +251,248 @@ test('file storage round trips workflow state with owner-only permissions', () =
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('quoteCode uses Vietnam date (BGDDMM-NNN), increments per day, and resets on the next Vietnam day', async () => {
+  // 2026-12-24T17:00:00Z is 2026-12-25T00:00:00+07:00
+  const dec25MidnightVn = Date.parse('2026-12-24T17:00:00.000Z');
+  assert.deepEqual(getVietnamDateParts(dec25MidnightVn), { dateKey: '2026-12-25', ddmm: '2512' });
+  assert.equal(formatQuoteCode('2512', 1), 'BG2512-001');
+  assert.equal(formatQuoteCode('2512', 42), 'BG2512-042');
+  assert.equal(formatQuoteCode('2512', 1000), 'BG2512-1000');
+
+  const h = makeHarness();
+  h.setNow(dec25MidnightVn);
+  const s1 = readySession('qc-1');
+  const s2 = readySession('qc-2');
+  h.sessions.set(s1.sessionId, s1);
+  h.sessions.set(s2.sessionId, s2);
+
+  await h.workflow.activate(s1);
+  await h.workflow.activate(s2);
+  assert.equal(h.workflow.get(s1.sessionId)?.quoteCode, 'BG2512-001');
+  assert.equal(h.workflow.get(s2.sessionId)?.quoteCode, 'BG2512-002');
+
+  // Updating shipping draftVersion issues a new quoteCode bound to the new version and batch
+  s1.draft.items[0].name = 'Sách giáo khoa';
+  s1.draftVersion++;
+  await h.workflow.updateDraft(s1);
+  const updated = h.workflow.get(s1.sessionId)!;
+  assert.equal(updated.quoteCode, 'BG2512-003');
+  assert.deepEqual(
+    updated.quoteCodeHistory?.map(({ quoteCode, sessionId, draftVersion, batch }) => ({ quoteCode, sessionId, draftVersion, batch })),
+    [
+      { quoteCode: 'BG2512-001', sessionId: 'qc-1', draftVersion: 1, batch: 1 },
+      { quoteCode: 'BG2512-003', sessionId: 'qc-1', draftVersion: 2, batch: 2 },
+    ],
+  );
+
+  // Next Vietnam day resets to 001
+  h.setNow(dec25MidnightVn + 24 * 60 * 60 * 1000);
+  const s3 = readySession('qc-3');
+  h.sessions.set(s3.sessionId, s3);
+  await h.workflow.activate(s3);
+  assert.equal(h.workflow.get(s3.sessionId)?.quoteCode, 'BG2612-001');
+});
+
+test('quoteCode counter persists across restart via file store and does not reset to 001', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'express-quote-code-'));
+  const file = path.join(directory, 'state.json');
+  const timestamp = Date.parse('2026-12-25T03:00:00.000Z'); // 10:00 Asia/Ho_Chi_Minh
+  try {
+    const sessions = new Map<string, ExpressBasicSession>();
+    const s1 = readySession('persist-1');
+    const s2 = readySession('persist-2');
+    sessions.set(s1.sessionId, s1);
+    sessions.set(s2.sessionId, s2);
+
+    const w1 = createQuoteWorkflowService({
+      now: () => timestamp,
+      store: createQuoteWorkflowFileStore(file),
+      sessions: { get: (id) => sessions.get(id), isCurrent: (s) => sessions.get(s.sessionId) === s },
+      listOps: async () => ['ops-1'],
+      listSuppliers: async () => ['supplier-1'],
+      send: async () => true,
+    });
+    await w1.activate(s1);
+    assert.equal(w1.get(s1.sessionId)?.quoteCode, 'BG2512-001');
+
+    // Simulate restart with a fresh file store and service instance
+    const w2 = createQuoteWorkflowService({
+      now: () => timestamp,
+      store: createQuoteWorkflowFileStore(file),
+      sessions: { get: (id) => sessions.get(id), isCurrent: (s) => sessions.get(s.sessionId) === s },
+      listOps: async () => ['ops-1'],
+      listSuppliers: async () => ['supplier-1'],
+      send: async () => true,
+    });
+    await w2.restore();
+    await w2.activate(s2);
+    assert.equal(w2.get(s2.sessionId)?.quoteCode, 'BG2512-002');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('supplier quote request includes quoteCode, notes, reply syntax, and preserves TEST warning', async () => {
+  const h = makeHarness();
+  h.setNow(Date.parse('2026-12-25T05:00:00.000Z'));
+  const session = readySession('supplier-msg');
+  session.draft.notes = 'Gọi trước 15 phút';
+  h.sessions.set(session.sessionId, session);
+  await h.workflow.activate(session);
+  await h.advance();
+
+  const supplierDelivery = h.deliveries.find((entry) => entry.recipient === 'SUPPLIER');
+  assert.ok(supplierDelivery);
+  assert.equal(
+    supplierDelivery.text,
+    [
+      'THÔNG TIN YÊU CẦU VẬN CHUYỂN',
+      'Mã báo giá: BG2512-001',
+      '',
+      `- Địa chỉ lấy hàng: ${session.draft.pickup}`,
+      `- Địa chỉ giao hàng: ${session.draft.destination}`,
+      '- Hàng hóa: • Hồ sơ — 1 kg',
+      `- Thời gian giao nhận: ${session.draft.deliveryTime}`,
+      '- Ghi chú: Gọi trước 15 phút',
+      '',
+      'Anh/chị vui lòng báo giá theo cú pháp:',
+      'BG2512-001: [giá tiền]',
+      '(Ví dụ: BG2512-001: 450k)',
+    ].join('\n'),
+  );
+
+  // Verify Zalo TEST mode warning is preserved
+  const testState = h.workflow.get(session.sessionId)!;
+  testState.owner = { channel: 'ZALO', mode: 'TEST', oaId: 'oa', customerId: 'c', recipientUserId: 'c', conversationSessionId: 't' };
+  const testText = formatShippingNotice(testState, 'SUPPLIER');
+  assert.ok(testText.startsWith('⚠️ ĐÂY CHỈ LÀ TEST – KHÔNG XỬ LÝ ĐƠN HÀNG\n\nTHÔNG TIN YÊU CẦU VẬN CHUYỂN\nMã báo giá: BG2512-001'));
+  assert.ok(testText.endsWith('BG2512-001: [giá tiền]\n(Ví dụ: BG2512-001: 450k)'));
+});
+
+test('parseSupplierQuoteReply parses flexible Vietnamese quote formats and rejects questions/negations/bounds', () => {
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-001: 450k'), { quoteCode: 'BG2512-001', priceVnd: 450_000 });
+  assert.deepEqual(parseSupplierQuoteReply('bg2512001 450.000đ'), { quoteCode: 'BG2512-001', priceVnd: 450_000 });
+  assert.deepEqual(parseSupplierQuoteReply('2512-001 - 1tr2'), { quoteCode: 'BG2512-001', priceVnd: 1_200_000 });
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-002: 1,2 triệu'), { quoteCode: 'BG2512-002', priceVnd: 1_200_000 });
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-003 1.2tr'), { quoteCode: 'BG2512-003', priceVnd: 1_200_000 });
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-004: 350K'), { quoteCode: 'BG2512-004', priceVnd: 350_000 });
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-005 450000'), { quoteCode: 'BG2512-005', priceVnd: 450_000 });
+
+  // Rejected cases: questions, negations, out of range, missing parts
+  assert.equal(parseSupplierQuoteReply('BG2512-001: 450k?'), null);
+  assert.equal(parseSupplierQuoteReply('BG2512-001 không nhận'), null);
+  assert.equal(parseSupplierQuoteReply('BG2512-001 chưa rõ giá'), null);
+  assert.equal(parseSupplierQuoteReply('BG2512-001 hỏi lại kích thước'), null);
+  assert.equal(parseSupplierQuoteReply('BG2512-001: 10000'), null);
+  assert.equal(parseSupplierQuoteReply('BG2512-001: 500000000'), null);
+  assert.equal(parseSupplierQuoteReply('Chào bạn'), null);
+});
+
+test('supplier quote gatekeeper enforces all 6 checks in exact order and serializes concurrent replies', async () => {
+  const h = makeHarness();
+  const baseTime = Date.parse('2026-12-25T05:00:00.000Z');
+  h.setNow(baseTime);
+  const session = readySession('gk-order');
+  h.sessions.set(session.sessionId, session);
+  await h.workflow.activate(session);
+  await h.advance(QUOTE_WORKFLOW_WAIT_MS); // supplierSentAt = baseTime + 5m
+
+  const firstCode = h.workflow.get(session.sessionId)!.quoteCode!;
+
+  // 1. CODE_NOT_FOUND
+  const notFound = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: 'BG9912-999: 400k',
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 10_000,
+  });
+  assert.equal(notFound.decision, 'CODE_NOT_FOUND');
+  assert.match(notFound.replyToSupplier || '', /chưa tìm thấy mã BG9912-999/u);
+
+  // 2. UNAUTHORIZED_SUPPLIER
+  const unauth = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'stranger-999',
+    messageText: `${firstCode}: 400k`,
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 10_000,
+  });
+  assert.equal(unauth.decision, 'UNAUTHORIZED_SUPPLIER');
+  assert.match(unauth.replyToSupplier || '', /không nằm trong danh sách nhận yêu cầu báo giá/u);
+
+  // 3. STALE_DRAFT (update shipping draftVersion while in WAITING_SUPPLIER)
+  session.draft.items[0].name = 'Sách mới';
+  session.draftVersion++;
+  await h.workflow.updateDraft(session);
+  const latestCode = h.workflow.get(session.sessionId)!.quoteCode!;
+  assert.notEqual(latestCode, firstCode);
+  const stale = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: `${firstCode}: 400k`,
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 20_000,
+  });
+  assert.equal(stale.decision, 'STALE_DRAFT');
+  assert.match(stale.replyToSupplier || '', new RegExp(`mã mới nhất ${latestCode}`, 'u'));
+
+  // 5. EXPIRED_WINDOW (> 5 minutes after supplierSentAt)
+  const expired = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: `${latestCode}: 400k`,
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS * 2 + 1,
+  });
+  assert.equal(expired.decision, 'EXPIRED_WINDOW');
+  assert.match(expired.replyToSupplier || '', /quá 5 phút/u);
+
+  // 6. ACCEPTED + 4. ALREADY_QUOTED under concurrent replies
+  const [r1, r2] = await Promise.all([
+    h.workflow.handleSupplierQuoteReply({
+      supplierUserId: 'supplier-1',
+      messageText: `${latestCode}: 450k`,
+      receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 30_000,
+    }),
+    h.workflow.handleSupplierQuoteReply({
+      supplierUserId: 'supplier-1',
+      messageText: `${latestCode}: 500k`,
+      receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 31_000,
+    }),
+  ]);
+  const decisions = [r1.decision, r2.decision].sort();
+  assert.deepEqual(decisions, ['ACCEPTED', 'ALREADY_QUOTED']);
+  assert.equal(h.workflow.get(session.sessionId)?.supplierQuote?.priceVnd, 450_000);
+  assert.equal(h.workflow.get(session.sessionId)?.customerDeliveryStatus, 'SENT');
+  assert.equal(getCurrentRoute(session), 'B');
+  assert.equal(h.deliveries.filter((d) => d.recipient === 'CUSTOMER').length, 1);
+
+  // Non-matching message is ignored silently
+  const ignored = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: `${latestCode} hỏi lại cân nặng?`,
+  });
+  assert.equal(ignored.handled, false);
+});
+
+test('gatekeeper prepends TEST warning label to all rejection and acceptance messages in TEST mode', async () => {
+  const h = makeHarness();
+  const baseTime = Date.parse('2026-12-25T05:00:00.000Z');
+  h.setNow(baseTime);
+  const session = readySession('gk-test-mode');
+  if (session.owner.channel === 'ZALO') session.owner.mode = 'TEST';
+  h.sessions.set(session.sessionId, session);
+  await h.workflow.activate(session);
+  await h.advance(QUOTE_WORKFLOW_WAIT_MS);
+  const code = h.workflow.get(session.sessionId)!.quoteCode!;
+
+  const unauth = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'other-supplier',
+    messageText: `${code}: 450k`,
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 10_000,
+  });
+  assert.ok(unauth.replyToSupplier?.startsWith(TEST_WARNING_LINE));
+
+  const accepted = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: `${code}: 450k`,
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 10_000,
+  });
+  assert.ok(accepted.replyToSupplier?.startsWith(TEST_WARNING_LINE));
+  assert.ok(accepted.customerMessage?.startsWith(TEST_WARNING_LINE));
 });

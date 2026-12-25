@@ -49,3 +49,4 @@ volumes/
 migration_backup/
 
 /.agents/
+repomix-output.xml
