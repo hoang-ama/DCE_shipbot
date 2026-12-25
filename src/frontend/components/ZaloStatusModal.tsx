@@ -71,11 +71,90 @@ interface ZaloStatusData {
 interface OpsAccount {
   userId: string;
   createdAt: string;
+  lastInteractionAt?: string | null;
+  zaloStatus?: 'OK' | 'INVALID_UID' | 'UNKNOWN';
+  zaloError?: number | null;
+  lastSyncedAt?: string | null;
 }
 
 interface SupplierAccount {
   userId: string;
   createdAt: string;
+  lastInteractionAt?: string | null;
+  zaloStatus?: 'OK' | 'INVALID_UID' | 'UNKNOWN';
+  zaloError?: number | null;
+  lastSyncedAt?: string | null;
+}
+
+const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function formatInactiveDuration(
+  lastInteractionAt: string | null | undefined,
+  nowMs: number,
+  zaloStatus?: 'OK' | 'INVALID_UID' | 'UNKNOWN',
+  zaloError?: number | null,
+): { label: string; sublabel?: string; className: string } {
+  const isInvalidUid = zaloStatus === 'INVALID_UID' || zaloError === -201;
+  if (isInvalidUid) {
+    let fallbackSub = 'Không tồn tại trên OA này';
+    if (lastInteractionAt) {
+      const ts = Date.parse(lastInteractionAt);
+      if (Number.isFinite(ts)) {
+        const days = Math.floor(Math.max(0, nowMs - ts) / (24 * 60 * 60 * 1000));
+        fallbackSub = `DB cũ: ${days} ngày trước`;
+      }
+    }
+    return {
+      label: 'UID không hợp lệ / khác OA',
+      sublabel: fallbackSub,
+      className: 'bg-rose-50 text-rose-700 border border-rose-200',
+    };
+  }
+  if (!lastInteractionAt) {
+    return {
+      label: 'Chưa có dữ liệu',
+      className: 'bg-slate-100 text-slate-600 border border-slate-200',
+    };
+  }
+  const timestamp = Date.parse(lastInteractionAt);
+  if (!Number.isFinite(timestamp)) {
+    return {
+      label: 'Chưa có dữ liệu',
+      className: 'bg-slate-100 text-slate-600 border border-slate-200',
+    };
+  }
+  const diffMs = Math.max(0, nowMs - timestamp);
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  const totalHours = Math.floor(totalMinutes / 60);
+  const days = Math.floor(totalHours / 24);
+
+  let label: string;
+  if (totalHours < 1) {
+    label = `${totalMinutes} phút trước`;
+  } else if (totalHours < 24) {
+    label = `${totalHours} giờ ${totalMinutes % 60} phút`;
+  } else {
+    label = `${days} ngày ${totalHours % 24} giờ`;
+  }
+
+  if (diffMs > SEVEN_DAYS_MS) {
+    return {
+      label,
+      sublabel: 'Quá 7 ngày',
+      className: 'bg-rose-50 text-rose-700 border border-rose-200',
+    };
+  }
+  if (diffMs >= FIVE_DAYS_MS) {
+    return {
+      label,
+      className: 'bg-amber-50 text-amber-700 border border-amber-200',
+    };
+  }
+  return {
+    label,
+    className: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+  };
 }
 
 interface ZaloStatusModalProps {
@@ -103,6 +182,7 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
   const [supplierRegistrationUserId, setSupplierRegistrationUserId] = useState('');
   const [supplierAccounts, setSupplierAccounts] = useState<SupplierAccount[]>([]);
   const [supplierAccountsError, setSupplierAccountsError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [bankIdInput, setBankIdInput] = useState('MB');
   const [accountNoInput, setAccountNoInput] = useState('0934691766');
   const [accountNameInput, setAccountNameInput] = useState('DI CHUNG EXPRESS');
@@ -172,8 +252,8 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
     }
   };
 
-  const fetchOpsAccounts = async () => {
-    const res = await fetch('/api/ops/list');
+  const fetchOpsAccounts = async (force = false) => {
+    const res = await fetch(force ? '/api/ops/list?force=1' : '/api/ops/list');
     const result = await res.json();
     if (!res.ok || !Array.isArray(result?.opsAccounts)) {
       throw new Error(result?.error || 'Không tải được danh sách Ops.');
@@ -240,8 +320,8 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
     }
   };
 
-  const fetchSupplierAccounts = async () => {
-    const res = await fetch('/api/supplier/list');
+  const fetchSupplierAccounts = async (force = false) => {
+    const res = await fetch(force ? '/api/supplier/list?force=1' : '/api/supplier/list');
     const result = await res.json();
     if (!res.ok || !Array.isArray(result?.supplierAccounts)) {
       throw new Error(result?.error || 'Không tải được danh sách Supplier.');
@@ -376,6 +456,7 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
     if (!isOpen || activeTab !== 'routing') return;
     let active = true;
     const loadAccounts = async () => {
+      setNowMs(Date.now());
       try {
         await fetchOpsAccounts();
       } catch (error: any) {
@@ -388,10 +469,12 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
       }
     };
     void loadAccounts();
-    const timer = window.setInterval(loadAccounts, 5000);
+    const pollTimer = window.setInterval(loadAccounts, 30_000);
+    const clockTimer = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      window.clearInterval(pollTimer);
+      window.clearInterval(clockTimer);
     };
   }, [isOpen, activeTab]);
 
@@ -433,7 +516,7 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[90vh] overflow-hidden">
+      <div className="relative w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[90vh] overflow-hidden">
         {/* Modal Header */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
           <div className="flex items-center gap-2.5">
@@ -483,7 +566,13 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
           </div>
           <div className="flex items-center gap-1">
             <button
-              onClick={fetchStatus}
+              onClick={() => {
+                void fetchStatus();
+                if (activeTab === 'routing') {
+                  void fetchOpsAccounts(true).catch(() => {});
+                  void fetchSupplierAccounts(true).catch(() => {});
+                }
+              }}
               disabled={loading}
               className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-lg transition-colors"
               title="Làm mới trạng thái"
@@ -553,19 +642,37 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
           {/* TAB: OPS & SUPPLIER CONTACTS */}
           {activeTab === 'routing' && (
             <section className="space-y-4">
-              <div>
-                <h4 className="text-sm font-bold text-slate-900">Danh sách đầu mối điều phối</h4>
-                <p className="mt-1 text-xs text-slate-500">
-                  Danh sách DCE Ops được lưu theo UID Zalo trong PostgreSQL. Tài khoản đã đăng ký được hiển thị riêng từng hàng.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">Danh sách đầu mối điều phối</h4>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Danh sách DCE Ops được lưu theo UID Zalo trong PostgreSQL. Tài khoản đã đăng ký được hiển thị riêng từng hàng.
+                  </p>
+                </div>
+                <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-medium text-slate-600">
+                  {(() => {
+                    const timestamps = [...opsAccounts, ...supplierAccounts]
+                      .map((a) => a.lastSyncedAt)
+                      .filter((v): v is string => Boolean(v))
+                      .sort();
+                    const latest = timestamps.at(-1);
+                    const formatted = latest
+                      ? new Date(latest).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false })
+                      : 'Chưa đồng bộ';
+                    return `Đồng bộ Zalo mỗi 30 phút • Lần cuối: ${formatted}`;
+                  })()}
+                </span>
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-slate-200">
-                <div className="grid grid-cols-[minmax(90px,0.7fr)_minmax(150px,1.1fr)_minmax(125px,1fr)_minmax(90px,auto)] gap-3 bg-slate-50 px-4 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  <span>Vai trò</span><span>Zalo UID</span><span>Liên kết Zalo</span><span>Thao tác</span>
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <div className="min-w-[660px]">
+                <div className="grid grid-cols-[minmax(90px,0.7fr)_minmax(150px,1.1fr)_minmax(105px,0.85fr)_minmax(130px,0.95fr)_minmax(90px,auto)] gap-3 bg-slate-50 px-4 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  <span>Vai trò</span><span>Zalo UID</span><span>Liên kết Zalo</span><span>Không tương tác</span><span>Thao tác</span>
                 </div>
-                {opsAccounts.map((account) => (
-                  <div key={account.userId} className="grid grid-cols-[minmax(90px,0.7fr)_minmax(150px,1.1fr)_minmax(125px,1fr)_minmax(90px,auto)] items-center gap-3 border-t border-slate-200 px-4 py-4 text-xs">
+                {opsAccounts.map((account) => {
+                  const inactive = formatInactiveDuration(account.lastInteractionAt, nowMs, account.zaloStatus, account.zaloError);
+                  return (
+                  <div key={account.userId} className="grid grid-cols-[minmax(90px,0.7fr)_minmax(150px,1.1fr)_minmax(105px,0.85fr)_minmax(130px,0.95fr)_minmax(90px,auto)] items-center gap-3 border-t border-slate-200 px-4 py-4 text-xs">
                     <span className="inline-flex items-center gap-2 font-bold text-slate-800"><Zap className="h-4 w-4 text-amber-500" />DCE Ops</span>
                     <div className="min-w-0">
                       <div className="truncate font-mono font-semibold text-slate-900" title={account.userId}>{account.userId}</div>
@@ -574,16 +681,25 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                     <span className="inline-flex w-fit items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />Đã liên kết
                     </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span className={`inline-flex w-fit items-center rounded-full px-2 py-1 text-[10px] font-semibold ${inactive.className}`}>
+                        {inactive.label}
+                      </span>
+                      {inactive.sublabel && <span className="text-[10px] font-semibold text-rose-600">{inactive.sublabel}</span>}
+                    </div>
                     <button type="button" disabled={isSavingRouting} onClick={() => handleRemoveRoutingRole('ops', account.userId)} className="inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 px-2.5 py-2 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 className="h-3.5 w-3.5" />Gỡ vai trò</button>
                   </div>
-                ))}
+                  );
+                })}
                 {opsAccounts.length === 0 && (
                   <div className="border-t border-slate-200 px-4 py-5 text-center text-xs text-slate-500">
                     {opsAccountsError || 'Chưa có tài khoản Ops. Nhắn #ops từ tài khoản Zalo để đăng ký.'}
                   </div>
                 )}
-                {supplierAccounts.map((account) => (
-                  <div key={`supplier:${account.userId}`} className="grid grid-cols-[minmax(90px,0.7fr)_minmax(150px,1.1fr)_minmax(125px,1fr)_minmax(90px,auto)] items-center gap-3 border-t border-slate-200 px-4 py-4 text-xs">
+                {supplierAccounts.map((account) => {
+                  const inactive = formatInactiveDuration(account.lastInteractionAt, nowMs, account.zaloStatus, account.zaloError);
+                  return (
+                  <div key={`supplier:${account.userId}`} className="grid grid-cols-[minmax(90px,0.7fr)_minmax(150px,1.1fr)_minmax(105px,0.85fr)_minmax(130px,0.95fr)_minmax(90px,auto)] items-center gap-3 border-t border-slate-200 px-4 py-4 text-xs">
                     <span className="inline-flex items-center gap-2 font-bold text-slate-800"><Truck className="h-4 w-4 text-blue-600" />Supplier</span>
                     <div className="min-w-0">
                       <div className="truncate font-mono font-semibold text-slate-900" title={account.userId}>{account.userId}</div>
@@ -592,14 +708,22 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
                     <span className="inline-flex w-fit items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />Đã đăng ký
                     </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span className={`inline-flex w-fit items-center rounded-full px-2 py-1 text-[10px] font-semibold ${inactive.className}`}>
+                        {inactive.label}
+                      </span>
+                      {inactive.sublabel && <span className="text-[10px] font-semibold text-rose-600">{inactive.sublabel}</span>}
+                    </div>
                     <button type="button" disabled={isSavingRouting} onClick={() => handleRemoveRoutingRole('supplier', account.userId)} className="inline-flex items-center justify-center gap-1 rounded-lg border border-rose-200 px-2.5 py-2 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 className="h-3.5 w-3.5" />Gỡ vai trò</button>
                   </div>
-                ))}
+                  );
+                })}
                 {supplierAccounts.length === 0 && (
                   <div className="border-t border-slate-200 px-4 py-5 text-center text-xs text-slate-500">
                     {supplierAccountsError || 'Chưa có tài khoản Supplier. Nhắn #supplier từ tài khoản Zalo để đăng ký.'}
                   </div>
                 )}
+                </div>
               </div>
 
               <button type="button" onClick={() => setShowAddOps((visible) => !visible)} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"><Plus className="h-4 w-4" />Add Ops</button>
@@ -627,7 +751,7 @@ export const ZaloStatusModal: React.FC<ZaloStatusModalProps> = ({
               )}
 
               <div className="rounded-lg border border-blue-100 bg-blue-50/70 p-3 text-[11px] leading-relaxed text-blue-900">
-                Danh sách Ops và Supplier lưu theo Zalo UID trong PostgreSQL, tự cập nhật mỗi 5 giây khi tab này mở. Nhân viên có thể nhắn chính xác <strong>#ops</strong> hoặc <strong>#supplier</strong> tới OA để đăng ký. UID trong danh sách chỉ xác nhận vai trò đã đăng ký, không xác nhận API gửi tin thành công.
+                Danh sách Ops và Supplier lưu theo Zalo UID trong PostgreSQL, tự cập nhật mỗi 30 giây khi tab này mở. Nhân viên có thể nhắn chính xác <strong>#ops</strong> hoặc <strong>#supplier</strong> tới OA để đăng ký. UID trong danh sách chỉ xác nhận vai trò đã đăng ký, không xác nhận API gửi tin thành công.
               </div>
             </section>
           )}

@@ -22,6 +22,7 @@ function mockDatabase(options: {
 } = {}) {
   const settings = new Map(Object.entries(options.settings || {}));
   const accounts = new Map<string, Date>();
+  const lastInteractions = new Map<string, Date>();
   const crmOpsUserIds = options.crmOpsUserIds || [];
   let sequence = 0;
 
@@ -44,11 +45,15 @@ function mockDatabase(options: {
       const ordered = [...accounts.entries()].sort((a, b) => a[1].getTime() - b[1].getTime() || a[0].localeCompare(b[0]));
       return { rows: ordered.length ? [{ user_id: ordered[0][0] }] : [] };
     }
-    if (/^SELECT user_id, created_at FROM ops_accounts/i.test(sql.trim())) {
+    if (/^SELECT\s+(?:a\.)?user_id,\s*(?:a\.)?created_at(?:,[\s\S]*?AS last_interaction_at)?\s+FROM ops_accounts/i.test(sql.trim())) {
       return {
         rows: [...accounts.entries()]
           .sort((a, b) => a[1].getTime() - b[1].getTime() || a[0].localeCompare(b[0]))
-          .map(([user_id, created_at]) => ({ user_id, created_at })),
+          .map(([user_id, created_at]) => ({
+            user_id,
+            created_at,
+            last_interaction_at: lastInteractions.get(user_id) ?? null,
+          })),
       };
     }
     if (/^INSERT INTO ops_accounts \(user_id\) VALUES/i.test(sql.trim())) {
@@ -95,7 +100,7 @@ function mockDatabase(options: {
       release: () => undefined,
     }),
   };
-  return { database: { dbPool: pool as never }, settings, accounts };
+  return { database: { dbPool: pool as never }, settings, accounts, lastInteractions };
 }
 
 const dependencies = (database: ReturnType<typeof mockDatabase>, supplier = { ...supplierState }) => ({
@@ -133,6 +138,11 @@ test('registers multiple Ops UIDs as strings without replacing the primary', asy
   assert.equal(supplier.dceOpsUserId, firstId);
   assert.equal(db.settings.get('dce_ops_user_id'), firstId);
   assert.deepEqual((await listOpsAccounts(db.database)).map((account) => account.userId), [firstId, secondId]);
+  const lastMsgAt = new Date('2026-12-25T07:00:00.000Z');
+  db.lastInteractions.set(firstId, lastMsgAt);
+  const withInteraction = await listOpsAccounts(db.database);
+  assert.equal(withInteraction[0].lastInteractionAt, lastMsgAt.toISOString());
+  assert.equal(withInteraction[1].lastInteractionAt, null);
 });
 
 test('rejects non-string or malformed IDs and does not persist them', async () => {

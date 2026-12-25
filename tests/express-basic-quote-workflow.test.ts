@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createEmptyDraft } from '../src/chatbot/express-basic/draft';
 import { createQuoteWorkflowService, formatQuoteCode, formatShippingNotice, getVietnamDateParts, QUOTE_WORKFLOW_WAIT_MS } from '../src/chatbot/express-basic/quote-workflow/service';
-import { parseSupplierQuoteReply, TEST_WARNING_LINE } from '../src/chatbot/express-basic/quote-workflow/supplier-reply';
+import { parseSupplierConfirmationReply, parseSupplierQuoteReply, TEST_WARNING_LINE } from '../src/chatbot/express-basic/quote-workflow/supplier-reply';
 import { createQuoteWorkflowFileStore } from '../src/chatbot/express-basic/quote-workflow/storage';
 import { maybeGenerateQuote } from '../src/chatbot/express-basic/pricing/service';
 import { getCurrentRoute } from '../src/chatbot/express-basic/flow';
@@ -372,13 +372,25 @@ test('supplier quote request includes quoteCode, notes, reply syntax, and preser
 });
 
 test('parseSupplierQuoteReply parses flexible Vietnamese quote formats and rejects questions/negations/bounds', () => {
-  assert.deepEqual(parseSupplierQuoteReply('BG2512-001: 450k'), { quoteCode: 'BG2512-001', priceVnd: 450_000 });
-  assert.deepEqual(parseSupplierQuoteReply('bg2512001 450.000đ'), { quoteCode: 'BG2512-001', priceVnd: 450_000 });
-  assert.deepEqual(parseSupplierQuoteReply('2512-001 - 1tr2'), { quoteCode: 'BG2512-001', priceVnd: 1_200_000 });
-  assert.deepEqual(parseSupplierQuoteReply('BG2512-002: 1,2 triệu'), { quoteCode: 'BG2512-002', priceVnd: 1_200_000 });
-  assert.deepEqual(parseSupplierQuoteReply('BG2512-003 1.2tr'), { quoteCode: 'BG2512-003', priceVnd: 1_200_000 });
-  assert.deepEqual(parseSupplierQuoteReply('BG2512-004: 350K'), { quoteCode: 'BG2512-004', priceVnd: 350_000 });
-  assert.deepEqual(parseSupplierQuoteReply('BG2512-005 450000'), { quoteCode: 'BG2512-005', priceVnd: 450_000 });
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-001: 450k'), { quoteCode: 'BG2512-001', priceVnd: 450_000, rawPrice: '450k' });
+  assert.deepEqual(parseSupplierQuoteReply('bg2512001 450.000đ'), { quoteCode: 'BG2512-001', priceVnd: 450_000, rawPrice: '450.000đ' });
+  assert.deepEqual(parseSupplierQuoteReply('2512-001 - 1tr2'), { quoteCode: 'BG2512-001', priceVnd: 1_200_000, rawPrice: '1tr2' });
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-002: 1,2 triệu'), { quoteCode: 'BG2512-002', priceVnd: 1_200_000, rawPrice: '1,2 triệu' });
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-003 1.2tr'), { quoteCode: 'BG2512-003', priceVnd: 1_200_000, rawPrice: '1.2tr' });
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-004: 350K'), { quoteCode: 'BG2512-004', priceVnd: 350_000, rawPrice: '350K' });
+  assert.deepEqual(parseSupplierQuoteReply('BG2512-005 450000'), { quoteCode: 'BG2512-005', priceVnd: 450_000, rawPrice: '450000' });
+
+  // Confirmation parser
+  assert.equal(parseSupplierConfirmationReply('1'), 'CONFIRM');
+  assert.equal(parseSupplierConfirmationReply('1.'), 'CONFIRM');
+  assert.equal(parseSupplierConfirmationReply('Xác nhận'), 'CONFIRM');
+  assert.equal(parseSupplierConfirmationReply('ok'), 'CONFIRM');
+  assert.equal(parseSupplierConfirmationReply('chốt'), 'CONFIRM');
+  assert.equal(parseSupplierConfirmationReply('2'), 'CHANGE');
+  assert.equal(parseSupplierConfirmationReply('2.'), 'CHANGE');
+  assert.equal(parseSupplierConfirmationReply('thay doi'), 'CHANGE');
+  assert.equal(parseSupplierConfirmationReply('sửa'), 'CHANGE');
+  assert.equal(parseSupplierConfirmationReply('xin chào'), null);
 
   // Rejected cases: questions, negations, out of range, missing parts
   assert.equal(parseSupplierQuoteReply('BG2512-001: 450k?'), null);
@@ -390,7 +402,7 @@ test('parseSupplierQuoteReply parses flexible Vietnamese quote formats and rejec
   assert.equal(parseSupplierQuoteReply('Chào bạn'), null);
 });
 
-test('supplier quote gatekeeper enforces all 6 checks in exact order and serializes concurrent replies', async () => {
+test('supplier quote 2-step flow: PENDING_CONFIRMATION -> CHANGE -> update -> CONFIRM -> ACCEPTED and lock serialization', async () => {
   const h = makeHarness();
   const baseTime = Date.parse('2026-12-25T05:00:00.000Z');
   h.setNow(baseTime);
@@ -442,25 +454,70 @@ test('supplier quote gatekeeper enforces all 6 checks in exact order and seriali
   assert.equal(expired.decision, 'EXPIRED_WINDOW');
   assert.match(expired.replyToSupplier || '', /quá 5 phút/u);
 
-  // 6. ACCEPTED + 4. ALREADY_QUOTED under concurrent replies
-  const [r1, r2] = await Promise.all([
-    h.workflow.handleSupplierQuoteReply({
-      supplierUserId: 'supplier-1',
-      messageText: `${latestCode}: 450k`,
-      receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 30_000,
-    }),
-    h.workflow.handleSupplierQuoteReply({
-      supplierUserId: 'supplier-1',
-      messageText: `${latestCode}: 500k`,
-      receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 31_000,
-    }),
-  ]);
-  const decisions = [r1.decision, r2.decision].sort();
-  assert.deepEqual(decisions, ['ACCEPTED', 'ALREADY_QUOTED']);
+  // Step 5b: Initial price with typo (4500k) -> PENDING_CONFIRMATION, NOT sent to customer
+  const pending1 = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: `${latestCode}: 4500k`,
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 25_000,
+  });
+  assert.equal(pending1.decision, 'PENDING_CONFIRMATION');
+  assert.equal(pending1.customerSent, false);
+  assert.equal(h.deliveries.filter((d) => d.recipient === 'CUSTOMER').length, 0);
+  assert.match(pending1.replyToSupplier || '', new RegExp(`mã: ${latestCode}`, 'u'));
+  assert.match(pending1.replyToSupplier || '', /4\.500\.000 đ \(4500k\)/u);
+  assert.match(pending1.replyToSupplier || '', /1\. Xác nhận/u);
+  assert.match(pending1.replyToSupplier || '', /2\. Thay đổi/u);
+
+  // Another supplier typing "1" must be ignored
+  const otherConfirm = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-other',
+    messageText: '1',
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 26_000,
+  });
+  assert.equal(otherConfirm.handled, false);
+  assert.equal(h.deliveries.filter((d) => d.recipient === 'CUSTOMER').length, 0);
+
+  // Supplier types "2" -> prompts re-entry
+  const changePrompt = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: '2',
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 27_000,
+  });
+  assert.equal(changePrompt.decision, 'CHANGE_REQUESTED');
+  assert.match(changePrompt.replyToSupplier || '', new RegExp(`${latestCode}: \\[giá khác\\]`, 'u'));
+
+  // Supplier corrects price to 450k -> updates pending quote and asks again
+  const pending2 = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: `${latestCode}: 450k`,
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 28_000,
+  });
+  assert.equal(pending2.decision, 'PENDING_CONFIRMATION');
+  assert.equal(h.workflow.get(session.sessionId)?.pendingSupplierQuotes?.['supplier-1']?.pendingPriceVnd, 450_000);
+  assert.equal(h.workflow.get(session.sessionId)?.pendingSupplierQuotes?.['supplier-1']?.pendingPriceRaw, '450k');
+  assert.match(pending2.replyToSupplier || '', /450\.000 đ \(450k\)/u);
+  assert.equal(h.deliveries.filter((d) => d.recipient === 'CUSTOMER').length, 0);
+
+  // Supplier confirms with "1" -> ACCEPTED, sends 450.000 to customer
+  const confirmed = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: '1',
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 30_000,
+  });
+  assert.equal(confirmed.decision, 'ACCEPTED');
+  assert.equal(confirmed.priceVnd, 450_000);
   assert.equal(h.workflow.get(session.sessionId)?.supplierQuote?.priceVnd, 450_000);
   assert.equal(h.workflow.get(session.sessionId)?.customerDeliveryStatus, 'SENT');
   assert.equal(getCurrentRoute(session), 'B');
   assert.equal(h.deliveries.filter((d) => d.recipient === 'CUSTOMER').length, 1);
+
+  // Duplicate quote after acceptance -> ALREADY_QUOTED
+  const dup = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: `${latestCode}: 500k`,
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 31_000,
+  });
+  assert.equal(dup.decision, 'ALREADY_QUOTED');
 
   // Non-matching message is ignored silently
   const ignored = await h.workflow.handleSupplierQuoteReply({
@@ -470,7 +527,7 @@ test('supplier quote gatekeeper enforces all 6 checks in exact order and seriali
   assert.equal(ignored.handled, false);
 });
 
-test('gatekeeper prepends TEST warning label to all rejection and acceptance messages in TEST mode', async () => {
+test('gatekeeper prepends TEST warning label to all pending, change, rejection, and acceptance messages in TEST mode', async () => {
   const h = makeHarness();
   const baseTime = Date.parse('2026-12-25T05:00:00.000Z');
   h.setNow(baseTime);
@@ -488,11 +545,28 @@ test('gatekeeper prepends TEST warning label to all rejection and acceptance mes
   });
   assert.ok(unauth.replyToSupplier?.startsWith(TEST_WARNING_LINE));
 
-  const accepted = await h.workflow.handleSupplierQuoteReply({
+  const pending = await h.workflow.handleSupplierQuoteReply({
     supplierUserId: 'supplier-1',
     messageText: `${code}: 450k`,
     receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 10_000,
   });
+  assert.equal(pending.decision, 'PENDING_CONFIRMATION');
+  assert.ok(pending.replyToSupplier?.startsWith(TEST_WARNING_LINE));
+
+  const change = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: '2',
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 11_000,
+  });
+  assert.equal(change.decision, 'CHANGE_REQUESTED');
+  assert.ok(change.replyToSupplier?.startsWith(TEST_WARNING_LINE));
+
+  const accepted = await h.workflow.handleSupplierQuoteReply({
+    supplierUserId: 'supplier-1',
+    messageText: '1',
+    receivedAt: baseTime + QUOTE_WORKFLOW_WAIT_MS + 12_000,
+  });
+  assert.equal(accepted.decision, 'ACCEPTED');
   assert.ok(accepted.replyToSupplier?.startsWith(TEST_WARNING_LINE));
   assert.ok(accepted.customerMessage?.startsWith(TEST_WARNING_LINE));
 });

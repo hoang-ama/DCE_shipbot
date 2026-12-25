@@ -25,6 +25,7 @@ function mockDatabase(options: {
 } = {}) {
   const settings = new Map(Object.entries(options.settings || {}));
   const accounts = new Map<string, Date>();
+  const lastInteractions = new Map<string, Date>();
   const opsAccounts = new Set<string>();
   const crmSupplierUserIds = options.crmSupplierUserIds || [];
   const statements: string[] = [];
@@ -51,11 +52,15 @@ function mockDatabase(options: {
       const ordered = [...accounts.entries()].sort((a, b) => a[1].getTime() - b[1].getTime() || a[0].localeCompare(b[0]));
       return { rows: ordered.length ? [{ user_id: ordered[0][0] }] : [] };
     }
-    if (/^SELECT user_id, created_at FROM supplier_accounts/i.test(normalized)) {
+    if (/^SELECT\s+(?:a\.)?user_id,\s*(?:a\.)?created_at(?:,[\s\S]*?AS last_interaction_at)?\s+FROM supplier_accounts/i.test(normalized)) {
       return {
         rows: [...accounts.entries()]
           .sort((a, b) => a[1].getTime() - b[1].getTime() || a[0].localeCompare(b[0]))
-          .map(([user_id, created_at]) => ({ user_id, created_at })),
+          .map(([user_id, created_at]) => ({
+            user_id,
+            created_at,
+            last_interaction_at: lastInteractions.get(user_id) ?? null,
+          })),
       };
     }
     if (/^INSERT INTO supplier_accounts \(user_id\) VALUES/i.test(normalized)) {
@@ -107,6 +112,7 @@ function mockDatabase(options: {
     database: { dbPool: pool as never },
     settings,
     accounts,
+    lastInteractions,
     opsAccounts,
     statements,
   };
@@ -185,7 +191,7 @@ test('imports valid legacy setting and CRM confirmation UIDs once, and never rec
   await removeSupplierAccount('222222', d);
   await migrateLegacySupplierAccounts(d);
   assert.deepEqual((await listSupplierAccounts(db.database)).map(({ userId }) => userId), ['111111']);
-  assert.equal(db.statements.some((sql) => sql.includes('crm_customers')), false);
+  assert.equal(db.statements.filter((sql) => /^INSERT/i.test(sql)).some((sql) => sql.includes('crm_customers')), false);
   assert.equal(db.statements.some((sql) => sql.includes("sender_name = 'Xác Nhận Kích Hoạt Nhà Cung Cấp Mặc Định'")), true);
 });
 
@@ -272,9 +278,13 @@ test('Supplier list/register APIs preserve UID strings and removal requires a sp
     assert.equal(registered.status, 200);
     assert.equal((await registered.json()).userId, uid);
 
+    const lastMsgAt = new Date('2026-12-24T10:30:00.000Z');
+    db.lastInteractions.set(uid, lastMsgAt);
     const listed = await fetch(`${base}/api/supplier/list`);
     assert.equal(listed.status, 200);
-    assert.equal((await listed.json()).supplierAccounts[0].userId, uid);
+    const listedBody = await listed.json();
+    assert.equal(listedBody.supplierAccounts[0].userId, uid);
+    assert.equal(listedBody.supplierAccounts[0].lastInteractionAt, lastMsgAt.toISOString());
 
     const missingUidRemoval = await fetch(`${base}/api/config/routing/remove-role`, {
       method: 'POST',

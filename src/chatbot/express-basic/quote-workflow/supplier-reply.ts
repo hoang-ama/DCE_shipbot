@@ -6,12 +6,17 @@ export type SupplierQuoteDecision =
   | 'STALE_DRAFT'
   | 'ALREADY_QUOTED'
   | 'EXPIRED_WINDOW'
+  | 'PENDING_CONFIRMATION'
+  | 'CHANGE_REQUESTED'
   | 'ACCEPTED';
 
 export interface ParsedSupplierQuote {
   quoteCode: string;
   priceVnd: number;
+  rawPrice: string;
 }
+
+export type SupplierConfirmationAction = 'CONFIRM' | 'CHANGE' | null;
 
 export const MIN_SUPPLIER_QUOTE_VND = 10_000;
 export const MAX_SUPPLIER_QUOTE_VND = 500_000_000;
@@ -97,11 +102,28 @@ export function parseSupplierQuoteReply(rawText: string): ParsedSupplierQuote | 
   return {
     quoteCode: `BG${ddmm}-${seq.padStart(3, '0')}`,
     priceVnd,
+    rawPrice: pricePart.trim(),
   };
+}
+
+export function parseSupplierConfirmationReply(rawText: string): SupplierConfirmationAction {
+  if (typeof rawText !== 'string') return null;
+  const normalized = rawText
+    .trim()
+    .toLowerCase()
+    .replace(/[.!,]+$/gu, '')
+    .replace(/\s+/gu, ' ');
+  if (['1', 'xác nhận', 'xac nhan', 'ok', 'chốt', 'chot'].includes(normalized)) return 'CONFIRM';
+  if (['2', 'thay đổi', 'thay doi', 'sửa', 'sua'].includes(normalized)) return 'CHANGE';
+  return null;
 }
 
 export function formatSupplierPriceVnd(priceVnd: number): string {
   return `${new Intl.NumberFormat('vi-VN').format(Math.round(priceVnd))}đ`;
+}
+
+export function formatSupplierPriceSpaceVnd(priceVnd: number): string {
+  return `${new Intl.NumberFormat('vi-VN').format(Math.round(priceVnd))} đ`;
 }
 
 export function formatSupplierQuoteFeedback(
@@ -110,6 +132,7 @@ export function formatSupplierQuoteFeedback(
     quoteCode: string;
     latestQuoteCode?: string;
     priceVnd?: number;
+    rawPrice?: string;
     isTest?: boolean;
   },
 ): string {
@@ -128,7 +151,19 @@ export function formatSupplierQuoteFeedback(
       body = `Mã ${params.quoteCode} đã được ghi nhận báo giá trước đó rồi ạ. Cảm ơn anh/chị!`;
       break;
     case 'EXPIRED_WINDOW':
-      body = `Cảm ơn anh/chị đã gửi báo giá cho mã ${params.quoteCode}, nhưng do thời gian phản hồi đã quá 5 phút nên hệ thống chưa thể gửi tự động cho khách ạ.`;
+      body = `Cảm ơn anh/chị đã gửi báo giá cho mã ${params.quoteCode}, nhưng do thời gian phản hồi đã quá 5 phút nên hệ thống chưa thể gửi tự động cho khách ạ. Vui lòng liên hệ Ops.`;
+      break;
+    case 'PENDING_CONFIRMATION':
+      body = [
+        `Hệ thống ghi nhận với mã: ${params.quoteCode}, giá là: ${formatSupplierPriceSpaceVnd(params.priceVnd || 0)} (${params.rawPrice || ''}).`,
+        `Nếu xác nhận hệ thống sẽ gửi cho khách, nếu thay đổi hãy gõ lại cú pháp ${params.quoteCode}: [giá khác]`,
+        '',
+        '1. Xác nhận',
+        '2. Thay đổi',
+      ].join('\n');
+      break;
+    case 'CHANGE_REQUESTED':
+      body = `Vui lòng gửi lại giá đúng theo cú pháp: ${params.quoteCode}: [giá khác] (VD: ${params.quoteCode}: 450k).`;
       break;
     case 'ACCEPTED':
       body = `Em đã ghi nhận báo giá ${formatSupplierPriceVnd(params.priceVnd || 0)} cho mã ${params.quoteCode} và gửi thông tin tới khách hàng rồi ạ. Cảm ơn anh/chị!`;

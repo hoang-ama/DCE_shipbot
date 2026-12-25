@@ -9,6 +9,7 @@ type OpsDependencies = {
 export type OpsAccount = {
   userId: string;
   createdAt: string;
+  lastInteractionAt: string | null;
 };
 
 type OpsResult = {
@@ -60,12 +61,29 @@ async function updatePrimaryOpsUserId(
 export async function listOpsAccounts(database: typeof DatabaseState): Promise<OpsAccount[]> {
   const pool = database.dbPool;
   if (!pool) throw new Error('PostgreSQL chưa kết nối.');
-  const result = await pool.query<{ user_id: string; created_at: Date | string }>(
-    'SELECT user_id, created_at FROM ops_accounts ORDER BY created_at ASC, user_id ASC',
+  const result = await pool.query<{
+    user_id: string;
+    created_at: Date | string;
+    last_interaction_at: Date | string | null;
+  }>(
+    `SELECT
+       a.user_id,
+       a.created_at,
+       GREATEST(m.last_user_msg_at, c.last_interaction) AS last_interaction_at
+     FROM ops_accounts a
+     LEFT JOIN (
+       SELECT user_id, MAX(created_at) AS last_user_msg_at
+       FROM crm_messages
+       WHERE sender = 'user'
+       GROUP BY user_id
+     ) m ON m.user_id = a.user_id
+     LEFT JOIN crm_customers c ON c.user_id = a.user_id
+     ORDER BY a.created_at ASC, a.user_id ASC`,
   );
   return result.rows.map((row) => ({
     userId: String(row.user_id),
     createdAt: new Date(row.created_at).toISOString(),
+    lastInteractionAt: row.last_interaction_at ? new Date(row.last_interaction_at).toISOString() : null,
   }));
 }
 

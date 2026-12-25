@@ -21,6 +21,17 @@ export interface QuoteCodeAssignment {
   createdAt: number;
 }
 
+export interface PendingSupplierQuote {
+  status: 'PENDING_CONFIRMATION';
+  quoteCode: string;
+  supplierUserId: string;
+  pendingPriceVnd: number;
+  pendingPriceRaw: string;
+  pendingAt: number;
+  draftVersion: number;
+  batch: number;
+}
+
 export interface QuoteWorkflowState {
   sessionId: string;
   owner: ExpressSessionOwner;
@@ -42,6 +53,7 @@ export interface QuoteWorkflowState {
   attemptedRecipients: { OPS: string[]; SUPPLIER: string[] };
   /** Timestamp when the first supplier quote request for the current batch was sent. */
   supplierSentAt?: number | null;
+  pendingSupplierQuotes?: Record<string, PendingSupplierQuote>;
   supplierQuote?: {
     quoteCode: string;
     priceVnd: number;

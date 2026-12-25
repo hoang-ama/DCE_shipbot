@@ -6,6 +6,7 @@ import { supplierState } from './state';
 import { databaseState } from '../../database/connection';
 import { listOpsAccounts, registerOpsAccount, removeOpsAccount } from './ops-registration';
 import { listSupplierAccounts, registerSupplierAccount, removeSupplierAccount } from './supplier-registration';
+import { enrichAccountsWithZaloInteraction } from './zalo-interaction';
 
 export const router = Router();
 
@@ -19,9 +20,10 @@ router.post('/api/ops/register', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/api/ops/list', async (_req: Request, res: Response) => {
+router.get('/api/ops/list', async (req: Request, res: Response) => {
   try {
-    const opsAccounts = await listOpsAccounts(databaseState);
+    const forceRefresh = req.query.force === '1';
+    const opsAccounts = await enrichAccountsWithZaloInteraction(await listOpsAccounts(databaseState), { forceRefresh });
     return res.json({ opsAccounts });
   } catch (err: any) {
     console.error('[API /api/ops/list] DB read error:', err?.message || err);
@@ -41,9 +43,10 @@ router.post('/api/supplier/register', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/api/supplier/list', async (_req: Request, res: Response) => {
+router.get('/api/supplier/list', async (req: Request, res: Response) => {
   try {
-    const supplierAccounts = await listSupplierAccounts(databaseState);
+    const forceRefresh = req.query.force === '1';
+    const supplierAccounts = await enrichAccountsWithZaloInteraction(await listSupplierAccounts(databaseState), { forceRefresh });
     return res.json({ supplierAccounts });
   } catch (err: any) {
     console.error('[API /api/supplier/list] DB read error:', err?.message || err);

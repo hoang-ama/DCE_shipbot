@@ -8,6 +8,7 @@ import type { QuoteRecord } from '../pricing/types';
 import { buildQuoteReply } from '../pricing/replies';
 import {
   formatSupplierQuoteFeedback,
+  parseSupplierConfirmationReply,
   parseSupplierQuoteReply,
   TEST_WARNING_LINE,
   withTestLabel,
@@ -420,6 +421,7 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
       state.customerDeliveryStatus = undefined;
       state.attemptedRecipients[phase === 'WAITING_OPS' ? 'OPS' : 'SUPPLIER'] = [];
       state.supplierSentAt = null;
+      state.pendingSupplierQuotes = undefined;
       state.supplierQuote = undefined;
       state.deadlineAt = null;
       persist();
@@ -598,16 +600,223 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
     }
   }
 
+  function findLatestPendingForSupplier(supplierUserId: string): { state: QuoteWorkflowState; pending: NonNullable<QuoteWorkflowState['pendingSupplierQuotes']>[string] } | null {
+    let latest: { state: QuoteWorkflowState; pending: NonNullable<QuoteWorkflowState['pendingSupplierQuotes']>[string] } | null = null;
+    for (const state of states.values()) {
+      const pending = state.pendingSupplierQuotes?.[supplierUserId];
+      if (!pending || pending.status !== 'PENDING_CONFIRMATION') continue;
+      if (!latest || pending.pendingAt > latest.pending.pendingAt) {
+        latest = { state, pending };
+      }
+    }
+    return latest;
+  }
+
+  async function finalizeAcceptedSupplierQuote(
+    state: QuoteWorkflowState,
+    params: { quoteCode: string; priceVnd: number; supplierUserId: string; receivedAt: number },
+  ): Promise<SupplierQuoteReplyOutcome> {
+    const isTest = isTestWorkflowState(state);
+    const latestSession = dependencies.sessions.get(state.sessionId);
+    const nextQuoteVersion = ((latestSession?.quoteHistory.at(-1)?.quoteVersion) ?? state.quoteRecord?.quoteVersion ?? 0) + 1;
+    const { senderName: _sn, senderPhone: _sp, receiverName: _rn, receiverPhone: _rp, ...shippingSnapshot } = structuredClone(state.draft);
+    const quoteRecord: QuoteRecord = {
+      quoteVersion: nextQuoteVersion,
+      draftVersion: state.draftVersion,
+      status: 'SUCCESS',
+      source: 'CHAT',
+      draftSnapshot: shippingSnapshot,
+      services: [{
+        routeCode: 'SUPPLIER',
+        serviceCode: 'SUPPLIER_QUOTE',
+        serviceName: 'Đi Chung Express',
+        customerQuoteVnd: params.priceVnd,
+        estimatedTransitTime: '',
+        chargeableWeightKg: 0,
+      }],
+      surcharges: [],
+      changedFields: [],
+      reply: '',
+      createdAt: params.receivedAt,
+      expiresAt: null,
+      pricingContextHash: createHash('sha256').update(JSON.stringify(pricingState.activeStandardRoutes)).digest('hex'),
+    };
+    const baseCustomerReply = buildQuoteReply(quoteRecord).reply;
+    const customerMessage = withTestLabel(baseCustomerReply, isTest);
+    quoteRecord.reply = customerMessage;
+
+    state.quoteAttempted = true;
+    state.status = 'SYSTEM_QUOTED';
+    state.deadlineAt = null;
+    state.pendingSupplierQuotes = undefined;
+    state.quoteRecord = quoteRecord;
+    state.quoteReply = customerMessage;
+    state.supplierQuote = {
+      quoteCode: params.quoteCode,
+      priceVnd: params.priceVnd,
+      supplierUserId: params.supplierUserId,
+      receivedAt: params.receivedAt,
+      draftVersion: state.draftVersion,
+      batch: state.batch,
+    };
+    state.customerDeliveryStatus = 'SENDING';
+    if (latestSession) {
+      latestSession.quoteHistory.push(structuredClone(quoteRecord));
+      state.sessionSnapshot = snapshotSession(latestSession);
+    }
+    state.updatedAt = now();
+    persist();
+
+    const customerDelivery: QuoteWorkflowDelivery = {
+      recipient: 'CUSTOMER',
+      text: customerMessage,
+      isCurrent: () => states.get(state.sessionId) === state && state.status === 'SYSTEM_QUOTED',
+    };
+    let customerSent = false;
+    try {
+      customerSent = await dependencies.send(customerDelivery, state, recipientIdFor(state));
+    } catch {
+      customerSent = false;
+    }
+    state.customerDeliveryStatus = customerSent ? 'SENT' : 'FAILED';
+    if (customerSent && latestSession && ownerMatches(latestSession.owner, state.owner) && latestSession.draftVersion === state.draftVersion) {
+      const flow = ensureFlow(latestSession);
+      flow.confirmedShippingVersion = state.draftVersion;
+      latestSession.quoteDelivery[String(quoteRecord.quoteVersion)] = 'SENT';
+      acknowledgeFlowDelivery(latestSession, { type: 'QUOTE', draftVersion: state.draftVersion, quoteVersion: quoteRecord.quoteVersion });
+      record(state, 'ROUTE_A_TO_B', { quoteVersion: quoteRecord.quoteVersion, draftVersion: state.draftVersion, quoteCode: params.quoteCode });
+    }
+    if (latestSession && ownerMatches(latestSession.owner, state.owner)) {
+      state.sessionSnapshot = snapshotSession(latestSession);
+    }
+    state.updatedAt = now();
+    persist();
+    record(state, 'SUPPLIER_QUOTE_ACCEPTED', {
+      quoteCode: params.quoteCode,
+      priceVnd: params.priceVnd,
+      customerSent,
+      isTest,
+    });
+
+    const replyToSupplier = formatSupplierQuoteFeedback('ACCEPTED', {
+      quoteCode: params.quoteCode,
+      priceVnd: params.priceVnd,
+      isTest,
+    });
+    await sendSupplierFeedback(state, params.supplierUserId, replyToSupplier);
+    return {
+      handled: true,
+      decision: 'ACCEPTED',
+      quoteCode: params.quoteCode,
+      priceVnd: params.priceVnd,
+      sessionId: state.sessionId,
+      replyToSupplier,
+      customerMessage,
+      customerSent,
+    };
+  }
+
   async function handleSupplierQuoteReply(input: {
     supplierUserId: string;
     messageText: string;
     receivedAt?: number;
   }): Promise<SupplierQuoteReplyOutcome> {
-    const parsed = parseSupplierQuoteReply(input.messageText);
-    if (!parsed) return { handled: false };
-
     const receivedAt = input.receivedAt ?? now();
     const supplierUserId = String(input.supplierUserId || '').trim();
+    const parsed = parseSupplierQuoteReply(input.messageText);
+
+    if (!parsed) {
+      const action = parseSupplierConfirmationReply(input.messageText);
+      if (!action || !supplierUserId) return { handled: false };
+      const pendingMatch = findLatestPendingForSupplier(supplierUserId);
+      if (!pendingMatch) return { handled: false };
+
+      return withLock(pendingMatch.state.sessionId, async () => {
+        const state = states.get(pendingMatch.state.sessionId);
+        const pending = state?.pendingSupplierQuotes?.[supplierUserId];
+        if (!state || !pending || pending.status !== 'PENDING_CONFIRMATION') {
+          return { handled: false };
+        }
+        const isTest = isTestWorkflowState(state);
+
+        if (action === 'CHANGE') {
+          const replyToSupplier = formatSupplierQuoteFeedback('CHANGE_REQUESTED', {
+            quoteCode: pending.quoteCode,
+            isTest,
+          });
+          record(state, 'SUPPLIER_QUOTE_CHANGE_REQUESTED', { quoteCode: pending.quoteCode });
+          await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+          return {
+            handled: true,
+            decision: 'CHANGE_REQUESTED',
+            quoteCode: pending.quoteCode,
+            sessionId: state.sessionId,
+            replyToSupplier,
+          };
+        }
+
+        // action === 'CONFIRM': re-run checks under session lock before sending to customer
+        const latestSession = dependencies.sessions.get(state.sessionId);
+        const currentDraftVersion = latestSession?.draftVersion ?? state.draftVersion;
+        if (!state.attemptedRecipients.SUPPLIER.includes(supplierUserId)) {
+          delete state.pendingSupplierQuotes![supplierUserId];
+          persist();
+          const replyToSupplier = formatSupplierQuoteFeedback('UNAUTHORIZED_SUPPLIER', {
+            quoteCode: pending.quoteCode,
+            isTest,
+          });
+          record(state, 'SUPPLIER_QUOTE_REJECTED', { decision: 'UNAUTHORIZED_SUPPLIER', quoteCode: pending.quoteCode });
+          await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+          return { handled: true, decision: 'UNAUTHORIZED_SUPPLIER', quoteCode: pending.quoteCode, sessionId: state.sessionId, replyToSupplier };
+        }
+
+        if (pending.draftVersion !== currentDraftVersion || (state.quoteCode && state.quoteCode !== pending.quoteCode)) {
+          delete state.pendingSupplierQuotes![supplierUserId];
+          persist();
+          const replyToSupplier = formatSupplierQuoteFeedback('STALE_DRAFT', {
+            quoteCode: pending.quoteCode,
+            latestQuoteCode: state.quoteCode || pending.quoteCode,
+            isTest,
+          });
+          record(state, 'SUPPLIER_QUOTE_REJECTED', { decision: 'STALE_DRAFT', quoteCode: pending.quoteCode, latestQuoteCode: state.quoteCode });
+          await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+          return { handled: true, decision: 'STALE_DRAFT', quoteCode: pending.quoteCode, sessionId: state.sessionId, replyToSupplier };
+        }
+
+        if (state.status === 'CANCELLED' || state.status === 'SYSTEM_QUOTED' || Boolean(state.supplierQuote) || state.quoteAttempted) {
+          delete state.pendingSupplierQuotes![supplierUserId];
+          persist();
+          const replyToSupplier = formatSupplierQuoteFeedback('ALREADY_QUOTED', {
+            quoteCode: pending.quoteCode,
+            isTest,
+          });
+          record(state, 'SUPPLIER_QUOTE_REJECTED', { decision: 'ALREADY_QUOTED', quoteCode: pending.quoteCode });
+          await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+          return { handled: true, decision: 'ALREADY_QUOTED', quoteCode: pending.quoteCode, sessionId: state.sessionId, replyToSupplier };
+        }
+
+        const sentAt = state.supplierSentAt ?? state.createdAt;
+        if (receivedAt - sentAt > waitMs) {
+          delete state.pendingSupplierQuotes![supplierUserId];
+          persist();
+          const replyToSupplier = formatSupplierQuoteFeedback('EXPIRED_WINDOW', {
+            quoteCode: pending.quoteCode,
+            isTest,
+          });
+          record(state, 'SUPPLIER_QUOTE_REJECTED', { decision: 'EXPIRED_WINDOW', quoteCode: pending.quoteCode, elapsedMs: receivedAt - sentAt });
+          await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
+          return { handled: true, decision: 'EXPIRED_WINDOW', quoteCode: pending.quoteCode, sessionId: state.sessionId, replyToSupplier };
+        }
+
+        return finalizeAcceptedSupplierQuote(state, {
+          quoteCode: pending.quoteCode,
+          priceVnd: pending.pendingPriceVnd,
+          supplierUserId,
+          receivedAt,
+        });
+      });
+    }
+
     const found = findAssignmentByQuoteCode(parsed.quoteCode);
     if (!found) {
       const replyToSupplier = formatSupplierQuoteFeedback('CODE_NOT_FOUND', { quoteCode: parsed.quoteCode });
@@ -672,101 +881,43 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
         return { handled: true, decision: 'EXPIRED_WINDOW', quoteCode: parsed.quoteCode, sessionId: state.sessionId, replyToSupplier };
       }
 
-      // Step 6: ACCEPTED
-      const nextQuoteVersion = ((latestSession?.quoteHistory.at(-1)?.quoteVersion) ?? state.quoteRecord?.quoteVersion ?? 0) + 1;
-      const { senderName: _sn, senderPhone: _sp, receiverName: _rn, receiverPhone: _rp, ...shippingSnapshot } = structuredClone(state.draft);
-      const quoteRecord: QuoteRecord = {
-        quoteVersion: nextQuoteVersion,
-        draftVersion: state.draftVersion,
-        status: 'SUCCESS',
-        source: 'CHAT',
-        draftSnapshot: shippingSnapshot,
-        services: [{
-          routeCode: 'SUPPLIER',
-          serviceCode: 'SUPPLIER_QUOTE',
-          serviceName: 'Đi Chung Express',
-          customerQuoteVnd: parsed.priceVnd,
-          estimatedTransitTime: '',
-          chargeableWeightKg: 0,
-        }],
-        surcharges: [],
-        changedFields: [],
-        reply: '',
-        createdAt: receivedAt,
-        expiresAt: null,
-        pricingContextHash: createHash('sha256').update(JSON.stringify(pricingState.activeStandardRoutes)).digest('hex'),
+      // Step 5b: Save PENDING_CONFIRMATION and ask supplier to confirm before sending to customer
+      state.pendingSupplierQuotes = {
+        ...(state.pendingSupplierQuotes || {}),
+        [supplierUserId]: {
+          status: 'PENDING_CONFIRMATION',
+          quoteCode: parsed.quoteCode,
+          supplierUserId,
+          pendingPriceVnd: parsed.priceVnd,
+          pendingPriceRaw: parsed.rawPrice,
+          pendingAt: receivedAt,
+          draftVersion: state.draftVersion,
+          batch: state.batch,
+        },
       };
-      const baseCustomerReply = buildQuoteReply(quoteRecord).reply;
-      const customerMessage = withTestLabel(baseCustomerReply, isTest);
-      quoteRecord.reply = customerMessage;
-
-      state.quoteAttempted = true;
-      state.status = 'SYSTEM_QUOTED';
-      state.deadlineAt = null;
-      state.quoteRecord = quoteRecord;
-      state.quoteReply = customerMessage;
-      state.supplierQuote = {
-        quoteCode: parsed.quoteCode,
-        priceVnd: parsed.priceVnd,
-        supplierUserId,
-        receivedAt,
-        draftVersion: state.draftVersion,
-        batch: state.batch,
-      };
-      state.customerDeliveryStatus = 'SENDING';
-      if (latestSession) {
-        latestSession.quoteHistory.push(structuredClone(quoteRecord));
-        state.sessionSnapshot = snapshotSession(latestSession);
-      }
       state.updatedAt = now();
       persist();
-
-      const customerDelivery: QuoteWorkflowDelivery = {
-        recipient: 'CUSTOMER',
-        text: customerMessage,
-        isCurrent: () => states.get(state.sessionId) === state && state.status === 'SYSTEM_QUOTED',
-      };
-      let customerSent = false;
-      try {
-        customerSent = await dependencies.send(customerDelivery, state, recipientIdFor(state));
-      } catch {
-        customerSent = false;
-      }
-      state.customerDeliveryStatus = customerSent ? 'SENT' : 'FAILED';
-      if (customerSent && latestSession && ownerMatches(latestSession.owner, state.owner) && latestSession.draftVersion === state.draftVersion) {
-        const flow = ensureFlow(latestSession);
-        flow.confirmedShippingVersion = state.draftVersion;
-        latestSession.quoteDelivery[String(quoteRecord.quoteVersion)] = 'SENT';
-        acknowledgeFlowDelivery(latestSession, { type: 'QUOTE', draftVersion: state.draftVersion, quoteVersion: quoteRecord.quoteVersion });
-        record(state, 'ROUTE_A_TO_B', { quoteVersion: quoteRecord.quoteVersion, draftVersion: state.draftVersion, quoteCode: parsed.quoteCode });
-      }
-      if (latestSession && ownerMatches(latestSession.owner, state.owner)) {
-        state.sessionSnapshot = snapshotSession(latestSession);
-      }
-      state.updatedAt = now();
-      persist();
-      record(state, 'SUPPLIER_QUOTE_ACCEPTED', {
+      const replyToSupplier = formatSupplierQuoteFeedback('PENDING_CONFIRMATION', {
         quoteCode: parsed.quoteCode,
         priceVnd: parsed.priceVnd,
-        customerSent,
+        rawPrice: parsed.rawPrice,
         isTest,
       });
-
-      const replyToSupplier = formatSupplierQuoteFeedback('ACCEPTED', {
+      record(state, 'SUPPLIER_QUOTE_PENDING_CONFIRMATION', {
         quoteCode: parsed.quoteCode,
         priceVnd: parsed.priceVnd,
+        rawPrice: parsed.rawPrice,
         isTest,
       });
       await sendSupplierFeedback(state, supplierUserId, replyToSupplier);
       return {
         handled: true,
-        decision: 'ACCEPTED',
+        decision: 'PENDING_CONFIRMATION',
         quoteCode: parsed.quoteCode,
         priceVnd: parsed.priceVnd,
         sessionId: state.sessionId,
         replyToSupplier,
-        customerMessage,
-        customerSent,
+        customerSent: false,
       };
     });
   }

@@ -7,6 +7,30 @@ import { generateTrackingCode } from '../../chatbot/extraction/express';
 import { zaloUserSessions } from '../../chatbot/conversation/state';
 import { generateChatSessionId } from '../../chatbot/conversation/service';
 
+/** Update only last_interaction for inbound user_send_* events (including #test/#ops/#supplier/staff). */
+export async function touchCustomerLastInteraction(userId: string, atMs = Date.now()): Promise<void> {
+  const id = String(userId || '').trim();
+  if (!id) return;
+  const iso = new Date(atMs).toISOString();
+  const existing = inMemoryCustomers.get(id);
+  if (existing) {
+    const prevMs = Date.parse(existing.last_interaction || '');
+    if (!Number.isFinite(prevMs) || atMs > prevMs) existing.last_interaction = iso;
+  }
+  if (!databaseState.dbPool) return;
+  try {
+    await databaseState.dbPool.query(
+      `INSERT INTO crm_customers (user_id, name, first_interaction, last_interaction)
+       VALUES ($1, $2, $3, $3)
+       ON CONFLICT (user_id) DO UPDATE SET
+         last_interaction = GREATEST(COALESCE(crm_customers.last_interaction, EXCLUDED.last_interaction), EXCLUDED.last_interaction)`,
+      [id, `Khách Zalo (${id.slice(-4)})`, iso],
+    );
+  } catch (error: any) {
+    console.warn('[CRM] Could not update last_interaction:', error?.message || error);
+  }
+}
+
 export async function recordCrmInteraction(
   userId: string,
   sender: 'user' | 'bot' | 'agent',

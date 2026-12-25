@@ -26,6 +26,7 @@ import { createCallMonitoringService } from './call-monitoring-service/src/servi
 import { createCallMonitoringRouter } from './src/modules/call-monitoring/routes';
 import { loadCallMonitoringConfig } from './src/modules/call-monitoring/config';
 import { loadTokenCache, startTokenRefreshJob, stopTokenRefreshJob } from './src/modules/zalo/token-manager';
+import { startStaffZaloInteractionSyncJob, stopStaffZaloInteractionSyncJob } from './src/modules/supplier/zalo-interaction';
 import { configurePortalTokenWriter, restoreSharedTokenStatus, sharedTokenStatus, updateSharedTokens, type SharedTokenPair } from './src/modules/zalo/shared-token-manager';
 import { tokenState } from './src/modules/zalo/state';
 async function main() {
@@ -110,6 +111,7 @@ async function main() {
   const server = app.listen(port, host, () => {
     console.log(`[dev_bot] http://${host}:${port} | Zalo live=${liveZalo} | token=${tokenMode} | DB=${Boolean(databaseState.dbPool)}`);
     startTokenRefreshJob();
+    startStaffZaloInteractionSyncJob();
     void callMonitoring.start().catch(error => {
       console.error('[Call Monitoring] Startup failed:', error?.message || error);
     });
@@ -124,6 +126,7 @@ async function main() {
     server.close(() => {
       void (async () => {
         await callMonitoring.stop();
+        stopStaffZaloInteractionSyncJob();
         stopTokenRefreshJob();
         if (databaseState.dbPool) await databaseState.dbPool.end();
         clearTimeout(forceExit);

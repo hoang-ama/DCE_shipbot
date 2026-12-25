@@ -12,7 +12,7 @@ import { inMemoryCustomers } from '../../modules/customer/state';
 import { ensureActiveChatSession, findExistingConversationSession, persistConversationSession, saveSessionsCache } from './service';
 import { handlePartnerZaloMessage } from './orchestrator';
 import { logZaloEvent } from '../../modules/zalo/events';
-import { recordCrmInteraction } from '../../modules/customer/service';
+import { recordCrmInteraction, touchCustomerLastInteraction } from '../../modules/customer/service';
 import { randomUUID } from 'node:crypto';
 import { applySpamAssessment, ensureConversationControl, getPauseReason, MAX_CONSECUTIVE_SPAM, MAX_CUSTOMER_MESSAGES, PAUSE_SUPPORT_REPLY, pauseConversation, pauseForGeminiFailure, recordCustomerMessage, withKeyedSerialLock } from './control';
 import { conversationLocks, getConversationGeneration } from './locks';
@@ -106,6 +106,9 @@ export async function handleZaloConversationEvent(
       console.info(`[Zalo OA] Ignored duplicate inbound message ${String(message?.msg_id)}`);
       return;
     }
+
+    // Track real inbound user_send_* activity before branching into #test/#ops/#supplier/quote/staff handlers.
+    void touchCustomerLastInteraction(userId, inboundReceivedAt);
 
     if (isStickerOrGif) {
       const mediaLabel = normalizedEventName === 'user_send_sticker' ? 'sticker' : 'GIF';

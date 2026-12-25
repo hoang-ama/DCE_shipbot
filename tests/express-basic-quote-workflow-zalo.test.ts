@@ -409,10 +409,20 @@ test('Zalo TEST mode activates workflow, handles supplier quote reply, and label
     assert.ok(supplierReq.text.startsWith(TEST_LABEL));
     assert.ok(supplierReq.text.includes(`Mã báo giá: ${started.quoteCode}`));
 
-    const reply = await h.workflow.handleSupplierQuoteReply({
+    const pending = await h.workflow.handleSupplierQuoteReply({
       supplierUserId: 'supplier-account-1',
       messageText: `${started.quoteCode}: 450k`,
       receivedAt: 1_800_000_000_000 + QUOTE_WORKFLOW_WAIT_MS + 30_000,
+    });
+    assert.equal(pending.handled, true);
+    assert.equal(pending.decision, 'PENDING_CONFIRMATION');
+    assert.equal(pending.customerSent, false);
+    assert.ok(pending.replyToSupplier?.startsWith(TEST_LABEL));
+
+    const reply = await h.workflow.handleSupplierQuoteReply({
+      supplierUserId: 'supplier-account-1',
+      messageText: '1',
+      receivedAt: 1_800_000_000_000 + QUOTE_WORKFLOW_WAIT_MS + 35_000,
     });
     assert.equal(reply.handled, true);
     assert.equal(reply.decision, 'ACCEPTED');
