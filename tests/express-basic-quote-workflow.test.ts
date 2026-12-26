@@ -498,7 +498,7 @@ test('supplier quote 2-step flow: PENDING_CONFIRMATION -> CHANGE -> update -> CO
   assert.match(pending2.replyToSupplier || '', /450\.000 đ \(450k\)/u);
   assert.equal(h.deliveries.filter((d) => d.recipient === 'CUSTOMER').length, 0);
 
-  // Supplier confirms with "1" -> ACCEPTED, sends 450.000 to customer
+  // Supplier confirms with "1" -> ACCEPTED, sends raw +30% (585.000) to customer, keeps 450.000 for supplier
   const confirmed = await h.workflow.handleSupplierQuoteReply({
     supplierUserId: 'supplier-1',
     messageText: '1',
@@ -507,6 +507,9 @@ test('supplier quote 2-step flow: PENDING_CONFIRMATION -> CHANGE -> update -> CO
   assert.equal(confirmed.decision, 'ACCEPTED');
   assert.equal(confirmed.priceVnd, 450_000);
   assert.equal(h.workflow.get(session.sessionId)?.supplierQuote?.priceVnd, 450_000);
+  assert.equal(h.workflow.get(session.sessionId)?.quoteRecord?.services[0]?.customerQuoteVnd, 585_000);
+  assert.ok(confirmed.customerMessage?.includes('585.000'));
+  assert.ok(confirmed.replyToSupplier?.includes('450.000'));
   assert.equal(h.workflow.get(session.sessionId)?.customerDeliveryStatus, 'SENT');
   assert.equal(getCurrentRoute(session), 'B');
   assert.equal(h.deliveries.filter((d) => d.recipient === 'CUSTOMER').length, 1);

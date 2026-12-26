@@ -433,7 +433,8 @@ test('Zalo TEST mode activates workflow, handles supplier quote reply, and label
     const customerDelivery = h.deliveries.find((d) => d.recipient === 'CUSTOMER');
     assert.ok(customerDelivery);
     assert.ok(customerDelivery.text.startsWith(TEST_LABEL));
-    assert.ok(customerDelivery.text.includes('450.000'));
+    assert.ok(customerDelivery.text.includes('585.000'));
+    assert.ok(reply.replyToSupplier?.includes('450.000'));
   } finally {
     destroyTestSession(sandbox.id);
   }

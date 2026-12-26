@@ -619,6 +619,7 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
     const isTest = isTestWorkflowState(state);
     const latestSession = dependencies.sessions.get(state.sessionId);
     const nextQuoteVersion = ((latestSession?.quoteHistory.at(-1)?.quoteVersion) ?? state.quoteRecord?.quoteVersion ?? 0) + 1;
+    const customerQuoteVnd = Math.round((params.priceVnd * 1.3) / 1000) * 1000;
     const { senderName: _sn, senderPhone: _sp, receiverName: _rn, receiverPhone: _rp, ...shippingSnapshot } = structuredClone(state.draft);
     const quoteRecord: QuoteRecord = {
       quoteVersion: nextQuoteVersion,
@@ -630,7 +631,7 @@ export function createQuoteWorkflowService(dependencies: QuoteWorkflowDependenci
         routeCode: 'SUPPLIER',
         serviceCode: 'SUPPLIER_QUOTE',
         serviceName: 'Đi Chung Express',
-        customerQuoteVnd: params.priceVnd,
+        customerQuoteVnd,
         estimatedTransitTime: '',
         chargeableWeightKg: 0,
       }],
