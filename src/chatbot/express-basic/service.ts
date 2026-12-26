@@ -20,6 +20,8 @@ import { normalizeFormWeight } from '../../modules/forms/express/validator';
 import { isAllowedGoogleMapsUrl } from '../../shared/data/googleMapsLinks';
 import { extractGoogleMapsUrl } from './info/address-display';
 import { paymentState } from '../../modules/payment/state';
+import { syncExpressBasicPortalLead, type SyncPortalLeadInput } from './portal-lead/service';
+import type { PortalLeadSyncResult } from './portal-lead/types';
 
 type GeminiTraceMetrics = Pick<AITrace, 'thinkingLevel' | 'thoughtsTokenCount' | 'promptTokenCount' | 'candidatesTokenCount' | 'totalTokenCount'>;
 type TokenTotals = { thoughtsTokenCount: number; promptTokenCount: number; candidatesTokenCount: number; totalTokenCount: number };
@@ -97,7 +99,7 @@ function response(session: ExpressBasicSession, reply: string, startedAt: number
   };
 }
 
-export interface ExpressBasicProcessOptions { channel?: 'WEB_TEST' | 'ZALO'; deferTokenRegistry?: boolean; shouldContinue?: () => Promise<boolean> | boolean; opsMessageSender?: OpsMessageSender; receivedAt?: number }
+export interface ExpressBasicProcessOptions { channel?: 'WEB_TEST' | 'ZALO'; deferTokenRegistry?: boolean; shouldContinue?: () => Promise<boolean> | boolean; opsMessageSender?: OpsMessageSender; receivedAt?: number; portalLeadSync?: (input: SyncPortalLeadInput) => Promise<PortalLeadSyncResult> }
 
 const isEmpty = (value: unknown) => value === null || value === undefined || value === '';
 function hasCustomerFields(analysis: ExpressBasicAnalysis): boolean {
@@ -733,6 +735,37 @@ async function processExpressBasicRouteB(session: ExpressBasicSession, message: 
   const acceptedPriceVnd = quote.services[0]?.customerQuoteVnd;
   const configuredBank = paymentGuideEligible ? getConfiguredPaymentBank() : null;
   if (paymentGuideEligible && typeof acceptedPriceVnd === 'number' && Number.isFinite(acceptedPriceVnd) && acceptedPriceVnd > 0 && configuredBank) {
+    const syncPortalLead = options.portalLeadSync ?? syncExpressBasicPortalLead;
+    const portalLeadResult = await syncPortalLead({
+      session,
+      message,
+      acceptedPriceVnd,
+      quoteCode: (quote as { quoteCode?: string | null }).quoteCode ?? null,
+      nowMs: options.receivedAt,
+    }).catch((error: unknown): PortalLeadSyncResult => {
+      console.error(`[ZALO_PORTAL_LEAD_HOOK_ERROR] sessionId=${session.sessionId} error=${error instanceof Error ? error.message : String(error)}`);
+      return {
+        outcome: 'FAILED',
+        key: `session:${session.sessionId}:v${session.draftVersion}`,
+        matchedRawCodes: [],
+        olderDuplicateCodes: [],
+        receiverWarningCodes: [],
+        errorReason: error instanceof Error ? error.message : String(error),
+      };
+    });
+    steps.push({
+      node: 'portal_lead_sync',
+      status: portalLeadResult.outcome === 'UNCERTAIN' || portalLeadResult.outcome === 'FAILED' ? 'error' : portalLeadResult.outcome === 'CREATED' ? 'ok' : 'info',
+      reason: portalLeadResult.outcome,
+      detail: safeDetail({
+        key: portalLeadResult.key,
+        portalLeadCode: portalLeadResult.portalLeadCode ?? null,
+        matchKind: portalLeadResult.matchKind ?? null,
+        matchedRawCodes: portalLeadResult.matchedRawCodes,
+        olderDuplicateCodes: portalLeadResult.olderDuplicateCodes,
+        receiverWarningCodes: portalLeadResult.receiverWarningCodes,
+      }),
+    });
     const reply = formatContactAndPaymentConfirmation(session.draft, acceptedPriceVnd, configuredBank);
     session.history.push({ role: 'user', content: message }, { role: 'model', content: reply });
     if (session.history.length > 40) session.history.splice(0, session.history.length - 40);
