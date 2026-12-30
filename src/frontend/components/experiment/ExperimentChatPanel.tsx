@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AITraceStep, ChatMessage } from '../../../shared/types';
-import { copyTraceText, formatTraceTurn, MAX_COPIED_TURNS, type TraceTurn } from '../../trace-copy';
+import { copyTraceText, formatTraceTurn, type TraceTurn } from '../../trace-copy';
 
 const MODE_LABEL = 'Chat chính thử nghiệm · Express Basic';
 
@@ -142,7 +142,7 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
   const traceButtonRef = useRef<HTMLButtonElement>(null);
   const selectedMode = MODE_LABEL;
   const traceTurns = makeTraceTurns(messages);
-  const copiedTurns = traceTurns.slice(-MAX_COPIED_TURNS);
+  const copiedTurns = traceTurns;
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -266,12 +266,12 @@ export const ExperimentChatPanel: React.FC<ExperimentChatPanelProps> = ({
             <button
               type="button"
               disabled={copiedTurns.length === 0}
-              onClick={() => void handleCopy('all', copiedTurns.map(formatTraceTurn).join('\n\n'), 'Đã sao chép ' + copiedTurns.length + ' luồng gần nhất.')}
+              onClick={() => void handleCopy('all', copiedTurns.map(formatTraceTurn).join('\n\n'), 'Đã sao chép ' + copiedTurns.length + ' luồng.')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-40"
-              title="Sao chép tối đa 10 luồng gần nhất"
+              title="Sao chép toàn bộ luồng"
             >
               {copyFeedback?.key === 'all' && copyFeedback.status === 'ok' ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-              {copyFeedback?.key === 'all' && copyFeedback.status === 'ok' ? 'Đã copy' : 'Copy All'} ({copiedTurns.length}/10)
+              {copyFeedback?.key === 'all' && copyFeedback.status === 'ok' ? 'Đã copy' : 'Copy All'} ({copiedTurns.length})
             </button>
             <button type="button" autoFocus onClick={() => setIsTraceOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="Đóng luồng AI"><X className="h-5 w-5" /></button>
           </div>

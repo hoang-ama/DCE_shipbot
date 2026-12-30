@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { ChatMessage, ShippingInfo, AITraceSource, AITraceStep } from '../../shared/types';
-import { completedTraceTurns, formatTraceTurn, formatRecentTraceTurns, copyTraceText, MAX_COPIED_TURNS } from '../trace-copy';
+import { completedTraceTurns, formatTraceTurn, formatRecentTraceTurns, copyTraceText } from '../trace-copy';
 
 const TRACE_SOURCES: Record<AITraceSource, { label: string; color: string }> = {
   rule: { label: 'Rule-based', color: 'bg-emerald-100 text-emerald-800' },
@@ -100,7 +100,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const turns = messages.filter(m => m.sender === 'user');
   const completedTurns = completedTraceTurns(messages);
   const completedById = new Map(completedTurns.map(turn => [turn.user.id, turn]));
-  const copyCount = Math.min(completedTurns.length, MAX_COPIED_TURNS);
+  const copyCount = completedTurns.length;
 
   const handleCopy = async (key: string, text: string, success: string) => {
     const dialog = traceDialogRef.current;
@@ -417,16 +417,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             <button type="button" disabled={copyCount === 0}
               onClick={() => void handleCopy('all', formatRecentTraceTurns(completedTurns), `Đã sao chép ${copyCount} lượt.`)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed"
-              title="Sao chép tối đa 10 lượt đã kết thúc gần nhất, gồm tất cả chi tiết trace">
+              title="Sao chép toàn bộ các lượt đã kết thúc, gồm tất cả chi tiết trace">
               {copyFeedback?.key === 'all' && copyFeedback.status === 'ok' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-              {copyFeedback?.key === 'all' && copyFeedback.status === 'ok' ? 'Đã copy' : 'Copy All'} ({copyCount}/10)
+              {copyFeedback?.key === 'all' && copyFeedback.status === 'ok' ? 'Đã copy' : 'Copy All'} ({copyCount})
             </button>
             <button type="button" autoFocus onClick={() => setIsTraceOpen(false)} className="rounded-lg p-2 hover:bg-slate-100 text-slate-500" aria-label="Đóng luồng AI"><X className="w-5 h-5" /></button>
           </div>
         </div>
         <div className="px-5 py-4 space-y-4 bg-slate-50">
           <div role="status" aria-live="polite" className={copyFeedback?.status === 'error' ? 'text-xs text-red-700' : 'text-xs text-emerald-700'}>{copyFeedback?.message}</div>
-          <p className="text-xs text-slate-600">Trace lấy từ backend sau khi xử lý xong. Copy bao gồm toàn bộ chi tiết đã nhận, kể cả các Node đang thu gọn. Copy All lấy tối đa 10 lượt gần nhất đã kết thúc. Nội dung có thể chứa thông tin khách hàng; kiểm tra trước khi chia sẻ.</p>
+          <p className="text-xs text-slate-600">Trace lấy từ backend sau khi xử lý xong. Copy bao gồm toàn bộ chi tiết đã nhận, kể cả các Node đang thu gọn. Copy All lấy toàn bộ các lượt đã kết thúc. Nội dung có thể chứa thông tin khách hàng; kiểm tra trước khi chia sẻ.</p>
           {turns.length === 0 && <div className="py-10 text-center text-sm text-slate-500">Chưa có lượt chat. Hãy gửi một tin nhắn để xem luồng AI.</div>}
           {turns.map((user, i) => {
             const completed = completedById.get(user.id);

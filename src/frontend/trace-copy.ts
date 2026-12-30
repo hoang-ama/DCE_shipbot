@@ -1,7 +1,5 @@
 import type { ChatMessage } from '../shared/types';
 
-export const MAX_COPIED_TURNS = 10;
-
 export interface TraceTurn {
   index: number;
   user: ChatMessage;
@@ -35,7 +33,7 @@ export function formatTraceTurn({ index, user, reply }: TraceTurn): string {
 }
 
 export function formatRecentTraceTurns(turns: TraceTurn[]): string {
-  return turns.slice(-MAX_COPIED_TURNS).map(formatTraceTurn).join('\n\n');
+  return turns.map(formatTraceTurn).join('\n\n');
 }
 
 /** Clipboard API first, with a fallback for non-secure LAN origins / older browsers. */

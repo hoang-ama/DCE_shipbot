@@ -23,11 +23,11 @@ test('single copy includes the full trace and messages independent of UI expansi
   assert.deepEqual(payload.aiTrace, turn.reply.aiTrace);
 });
 
-test('copy all exports newest ten completed turns in original conversation order', () => {
+test('copy all exports all completed turns in original conversation order', () => {
   const messages = Array.from({ length: 13 }, (_, i) => makeTurn(i + 1)).flat();
   messages.push({ id: 'pending', sender: 'user', text: 'pending', timestamp: '12:05' });
   const text = formatRecentTraceTurns(completedTraceTurns(messages));
-  assert.deepEqual([...text.matchAll(/========== LƯỢT (\d+) ==========/g)].map(m => Number(m[1])), [4,5,6,7,8,9,10,11,12,13]);
+  assert.deepEqual([...text.matchAll(/========== LƯỢT (\d+) ==========/g)].map(m => Number(m[1])), [1,2,3,4,5,6,7,8,9,10,11,12,13]);
   assert.ok(!text.includes('pending'));
 });
 

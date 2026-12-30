@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, Workflow, X } from 'lucide-react';
 import type { AITrace, AITraceStep, ChatMessage } from '../../shared/types';
-import { copyTraceText, formatRecentTraceTurns, formatTraceTurn, MAX_COPIED_TURNS, type TraceTurn } from '../trace-copy';
+import { copyTraceText, formatRecentTraceTurns, formatTraceTurn, type TraceTurn } from '../trace-copy';
 
 type CrmTraceMessage = {
   id: number | string;
@@ -68,7 +68,7 @@ export function CrmAiTraceDialog({ open, onClose, customerName, messages }: {
       setCopyError(true);
     }
   };
-  const recentTurns = turns.slice(-MAX_COPIED_TURNS);
+  const recentTurns = turns;
 
   return <div ref={copyRoot} role="dialog" aria-modal="true" aria-labelledby="crm-ai-trace-title" className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-3 sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white text-slate-900 shadow-2xl">
@@ -78,7 +78,7 @@ export function CrmAiTraceDialog({ open, onClose, customerName, messages }: {
           <p className="mt-1 text-xs text-slate-500">{turns.length} lượt có trace đã lưu · mỗi lượt gồm tin khách, input/output từng node và phản hồi bot.</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <button type="button" disabled={!recentTurns.length} onClick={() => void copy(formatRecentTraceTurns(recentTurns), `Đã sao chép ${recentTurns.length} lượt gần nhất.`)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"><Copy className="h-4 w-4" /> Copy All ({recentTurns.length}/10)</button>
+          <button type="button" disabled={!recentTurns.length} onClick={() => void copy(formatRecentTraceTurns(recentTurns), `Đã sao chép ${recentTurns.length} lượt.`)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"><Copy className="h-4 w-4" /> Copy All ({recentTurns.length})</button>
           <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="Đóng"><X className="h-5 w-5" /></button>
         </div>
       </header>
